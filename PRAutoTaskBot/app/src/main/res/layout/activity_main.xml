@@ -1,33 +1,149 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout
+<ScrollView
     xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/background_dark">
+    android:background="@color/background_dark"
+    android:fillViewport="true"
+    android:fitsSystemWindows="true">
 
-    <androidx.fragment.app.FragmentContainerView
-        android:id="@+id/nav_host_fragment"
-        android:name="androidx.navigation.fragment.NavHostFragment"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        app:defaultNavHost="true"
-        app:navGraph="@navigation/nav_graph"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintBottom_toTopOf="@id/bottom_nav"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent" />
-
-    <com.google.android.material.bottomnavigation.BottomNavigationView
-        android:id="@+id/bottom_nav"
-        android:layout_width="0dp"
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/surface_dark"
-        app:itemIconTint="@color/bottom_nav_color"
-        app:itemTextColor="@color/bottom_nav_color"
-        app:menu="@menu/bottom_nav_menu"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent" />
+        android:orientation="vertical"
+        android:padding="20dp">
 
-</androidx.constraintlayout.widget.ConstraintLayout>
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="🤖 PR Auto Task Bot"
+            android:textColor="@color/primary"
+            android:textSize="24sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:lineSpacingExtra="4dp"
+            android:text="Ikuti langkah di bawah ini dari atas sampai bawah supaya bot bisa menyala."
+            android:textColor="@color/text_secondary"
+            android:textSize="15sp" />
+
+        <!-- LANGKAH 1 -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="1. Izinkan pengaturan terbatas"
+            android:textColor="@color/primary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:lineSpacingExtra="4dp"
+            android:text="Khusus HP Android 13 ke atas (misalnya Android 14 dan 15). Kalau HP kamu Android 12 ke bawah, lewati langkah ini.\n\n• Buka Pengaturan, lalu Aplikasi.\n• Cari dan ketuk PR Auto Task Bot.\n• Ketuk titik tiga (⋮) di pojok kanan atas.\n• Pilih Izinkan setelan terbatas, lalu konfirmasi.\n\nKalau tombol titik tiga tidak muncul, berarti langkah ini tidak diperlukan di HP kamu."
+            android:textColor="@color/text_primary"
+            android:textSize="15sp" />
+
+        <!-- LANGKAH 2 -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="2. Nyalakan Aksesibilitas"
+            android:textColor="@color/primary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:lineSpacingExtra="4dp"
+            android:text="• Buka Pengaturan, lalu Aksesibilitas. Di sebagian HP (misalnya Oppo) letaknya di Pengaturan tambahan.\n• Pilih Aplikasi terunduh atau Layanan terinstal.\n• Ketuk PR Auto Task Bot.\n• Nyalakan tombolnya jadi ON, lalu pilih Izinkan atau OK."
+            android:textColor="@color/text_primary"
+            android:textSize="15sp" />
+
+        <!-- LANGKAH 3 -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="3. Izin rekam layar"
+            android:textColor="@color/primary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:lineSpacingExtra="4dp"
+            android:text="Khusus HP Android 10 ke bawah. Saat aplikasi ini dibuka, muncul pop-up izin rekam layar. Pilih Mulai sekarang.\n\nSelama bot jalan akan ada notifikasi Bot sedang membaca layar. Jangan dihapus. Kalau pop-up tidak muncul, tutup aplikasi ini lalu buka lagi.\n\nHP Android 11 ke atas tidak perlu langkah ini."
+            android:textColor="@color/text_primary"
+            android:textSize="15sp" />
+
+        <!-- LANGKAH 4 -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="4. Atur baterai"
+            android:textColor="@color/primary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:lineSpacingExtra="4dp"
+            android:text="Supaya bot tidak dimatikan sendiri oleh HP:\n\n• Buka Pengaturan, Baterai, lalu cari PR Auto Task Bot.\n• Pilih Tanpa pembatasan, atau izinkan berjalan di latar belakang.\n• Di HP Oppo, buka daftar aplikasi terbaru lalu kunci aplikasi ini (ikon gembok) supaya tidak tertutup.\n• Colok charger kalau bot dijalankan lama."
+            android:textColor="@color/text_primary"
+            android:textSize="15sp" />
+
+        <!-- LANGKAH 5 -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="5. Nyalakan bot"
+            android:textColor="@color/primary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:lineSpacingExtra="4dp"
+            android:text="• Setelah Aksesibilitas menyala, tombol 🤖 AUTO muncul di layar.\n• Ketuk tombol itu sampai tulisannya AUTO: ON (hijau).\n• Bot mulai bekerja sendiri. Ketuk lagi untuk mematikan (AUTO: OFF).\n• Lihat tulisan status di bawah tombol untuk tahu bot sedang apa."
+            android:textColor="@color/text_primary"
+            android:textSize="15sp" />
+
+        <!-- CATATAN -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="Kalau bot tidak jalan"
+            android:textColor="@color/secondary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:layout_marginBottom="24dp"
+            android:lineSpacingExtra="4dp"
+            android:text="• Tombol AUTO tidak muncul: nyalakan lagi Aksesibilitas (langkah 2). Kalau tombolnya abu-abu dan tidak bisa dinyalakan, ulangi langkah 1.\n• Tulisan Menunggu izin rekam layar: pilih Mulai sekarang di pop-up (langkah 3).\n• Tulisan Halaman Tugas tidak terlihat: buka halaman Tugas pr.social di Chrome dan biarkan terbuka.\n• Bot berhenti sendiri setelah beberapa lama: cek langkah 4 (baterai)."
+            android:textColor="@color/text_primary"
+            android:textSize="15sp" />
+
+    </LinearLayout>
+</ScrollView>
