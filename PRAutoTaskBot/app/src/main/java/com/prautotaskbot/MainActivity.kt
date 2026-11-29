@@ -8,9 +8,6 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import androidx.navigation.fragment.NavHostFragment
-import androidx.navigation.ui.setupWithNavController
-import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.prautotaskbot.databinding.ActivityMainBinding
 import com.prautotaskbot.service.FloatingBubbleService
 import com.prautotaskbot.service.ScreenCaptureService
@@ -25,12 +22,6 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-
-        val navHostFragment = supportFragmentManager
-            .findFragmentById(R.id.nav_host_fragment) as NavHostFragment
-        val navController = navHostFragment.navController
-
-        binding.bottomNav.setupWithNavController(navController)
 
         // Cek permission overlay saat startup (untuk floating bubble)
         checkOverlayPermission()
