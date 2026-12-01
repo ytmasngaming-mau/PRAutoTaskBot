@@ -602,7 +602,7 @@ class AutomationService : AccessibilityService() {
         when (phase) {
             Phase.IN_INSTAGRAM -> {
                 if (!onTarget) {
-                    if (now - phaseSince > PROFILE_TIMEOUT) {
+                    if (now - phaseSince > profileTimeoutMs()) {
                         retryProfile(now, "Profil bukan target")
                     } else {
                         setStatus("Menunggu profil @${targetUser ?: "?"}…")
@@ -630,7 +630,7 @@ class AutomationService : AccessibilityService() {
                     phaseSince = now
                     igRetries = 0
                     setStatus("Menekan tombol Ikuti…")
-                } else if (now - phaseSince > PROFILE_TIMEOUT) {
+                } else if (now - phaseSince > profileTimeoutMs()) {
                     retryProfile(now, "Tombol Ikuti tidak ketemu")
                 } else {
                     setStatus("Mencari tombol Ikuti… (percobaan ${igAttempts + 1}/$MAX_PROFILE_TRIES, OCR ${lines.size} baris)")
@@ -822,6 +822,7 @@ class AutomationService : AccessibilityService() {
         if (browserPkg != null) launchBrowser() else performGlobalAction(GLOBAL_ACTION_BACK)
         phase = Phase.RETURNING
         phaseSince = now
+        if (returnSettleMs() > 0) pageLoadUntil = now + returnSettleMs()   // HP lemot: tunggu web stabil dulu
         setStatus("$msg, kembali ke halaman tugas")
     }
 
@@ -835,6 +836,7 @@ class AutomationService : AccessibilityService() {
         if (browserPkg != null) launchBrowser() else performGlobalAction(GLOBAL_ACTION_BACK)
         phase = Phase.RETURNING
         phaseSince = now
+        if (returnSettleMs() > 0) pageLoadUntil = now + returnSettleMs()   // HP lemot: tunggu web stabil dulu
         setStatus("$msg. Ulangi buka profil ($igAttempts/$MAX_PROFILE_TRIES)")
     }
 
@@ -1118,7 +1120,10 @@ class AutomationService : AccessibilityService() {
         nextAllowedAt = now + Random.nextLong(3000, 5000)
         if (donePlatform == Platform.INSTAGRAM && ++igDone % TASKS_PER_BREAK == 0) {
             // Khusus Instagram: tiap 10 misi selesai, Instagram istirahat 3-5 menit (TikTok tidak ikut jeda)
-            val ms = Random.nextLong(BREAK_MIN_MS, BREAK_MAX_MS)
+            // Tiap kelipatan 30 misi Instagram: istirahat panjang 10-15 menit
+            val longBreak = igDone % LONG_BREAK_EVERY == 0
+            val ms = if (longBreak) Random.nextLong(LONG_BREAK_MIN_MS, LONG_BREAK_MAX_MS)
+            else Random.nextLong(BREAK_MIN_MS, BREAK_MAX_MS)
             blockedUntil[Platform.INSTAGRAM] = now + ms
             staleList.add(Platform.INSTAGRAM)
             setStatus("☕ $igDone misi Instagram selesai. Instagram istirahat ${fmtDur(ms)}…")
@@ -1175,16 +1180,24 @@ class AutomationService : AccessibilityService() {
         resumeTaps = 0
         stallSince = 0L
         lastRefreshAt = now
-        pageLoadUntil = now + PAGE_LOAD_WAIT
+        pageLoadUntil = now + pageLoadWait()
         setStatus("$msg → refresh halaman…")
         refreshPage()
     }
+
+    // HP lawas (Android 10 ke bawah) lemot: beri waktu lebih sebelum bot menganggap halaman macet.
+    private fun slowPhone() = Build.VERSION.SDK_INT < 30
+    private fun pageLoadWait() = if (slowPhone()) 9_000L else PAGE_LOAD_WAIT
+    private fun stallRefreshMs() = if (slowPhone()) 45_000L else STALL_REFRESH_TIMEOUT
+    private fun linkRefreshMs() = if (slowPhone()) 50_000L else LINK_REFRESH_TIMEOUT
+    private fun profileTimeoutMs() = if (slowPhone()) 40_000L else PROFILE_TIMEOUT
+    private fun returnSettleMs() = if (slowPhone()) 5_000L else 0L
 
     /** Bot macet di satu keadaan terlalu lama -> refresh web. */
     private fun markStall(now: Long, why: String): Boolean {
         stallMarked = true
         if (stallSince == 0L) stallSince = now
-        if (now - stallSince >= STALL_REFRESH_TIMEOUT) {
+        if (now - stallSince >= stallRefreshMs()) {
             stallSince = 0L
             doRefresh(now, why)
             return true
@@ -1196,7 +1209,7 @@ class AutomationService : AccessibilityService() {
     private fun linkWatchdog(now: Long): Boolean {
         if (linkWaitSince == 0L || verifiedFollow) return false
         if (phase != Phase.IN_INSTAGRAM && phase != Phase.IG_CLICKED && phase != Phase.RETURNING) return false
-        if (now - linkWaitSince < LINK_REFRESH_TIMEOUT) return false
+        if (now - linkWaitSince < linkRefreshMs()) return false
         linkWaitSince = 0L
         if (taskRefreshes >= MAX_TASK_REFRESH) {
             cancelAfterReturn = true
@@ -1206,7 +1219,7 @@ class AutomationService : AccessibilityService() {
             setStatus("Link tetap tidak jalan setelah $taskRefreshes× refresh, tugas dibatalkan")
         } else {
             taskRefreshes++
-            doRefresh(now, "Link profil tidak jalan ${LINK_REFRESH_TIMEOUT / 1000} detik")
+            doRefresh(now, "Link profil tidak jalan ${linkRefreshMs() / 1000} detik")
         }
         return true
     }
@@ -1526,6 +1539,9 @@ class AutomationService : AccessibilityService() {
         private const val TASKS_PER_BREAK = 10               // tiap 10 misi selesai -> istirahat
         private const val BREAK_MIN_MS = 180_000L            // 3 menit
         private const val BREAK_MAX_MS = 300_000L            // 5 menit
+        private const val LONG_BREAK_EVERY = 30              // tiap 30 misi Instagram -> istirahat panjang
+        private const val LONG_BREAK_MIN_MS = 600_000L       // 10 menit
+        private const val LONG_BREAK_MAX_MS = 900_000L       // 15 menit
         private const val EXTRA_PAUSE_MIN_MS = 300_000L      // tambahan setelah jeda situs selesai: 5 menit
         private const val EXTRA_PAUSE_MAX_MS = 600_000L      // ... sampai 10 menit
         private const val WAIT_REFRESH_MS = 60_000L         // saat semua platform jeda/habis: cek ulang tiap 1 menit
