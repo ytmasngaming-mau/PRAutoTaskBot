@@ -964,7 +964,10 @@ class AutomationService : AccessibilityService() {
                         doRefresh(now, "Cek ulang misi saat menunggu")
                         return
                     }
-                    setStatus("TikTok & Instagram jeda/habis. Tunggu ${fmtDur(wait)}…")
+                    setStatus(
+                        (if (TIKTOK_ENABLED) "TikTok & Instagram" else "Instagram") +
+                            " jeda/habis. Tunggu ${fmtDur(wait)}…"
+                    )
                     return
                 }
                 if (waitingAll) {
@@ -1000,6 +1003,12 @@ class AutomationService : AccessibilityService() {
         when (phase) {
             Phase.LIST -> {
                 if (!canStartNew(now)) return
+                if (!TIKTOK_ENABLED && detectTaskPlatform(lines) == Platform.TIKTOK) {
+                    // TikTok dimatikan: tugas TikTok yang terlanjur terbuka dibatalkan
+                    setStatus("Tugas TikTok dilewati (TikTok dimatikan)")
+                    cancelTask(lines, now)
+                    return
+                }
                 targetUser = parseTarget(lines)
                 taskPlatform = detectTaskPlatform(lines) ?: choosePlatform(now) ?: taskPlatform
                 tapLink(lines)
@@ -1535,7 +1544,10 @@ class AutomationService : AccessibilityService() {
         private val TIKTOK_PACKAGES = setOf(
             "com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go"
         )
-        private val PRIORITY = listOf(Platform.TIKTOK, Platform.INSTAGRAM)   // setelah "Tugas sedang dikerjakan"
+        // Ubah ke true kalau suatu saat mau mengerjakan tugas TikTok lagi
+        private const val TIKTOK_ENABLED = false
+        private val PRIORITY =
+            if (TIKTOK_ENABLED) listOf(Platform.TIKTOK, Platform.INSTAGRAM) else listOf(Platform.INSTAGRAM)
         private const val TASKS_PER_BREAK = 10               // tiap 10 misi selesai -> istirahat
         private const val BREAK_MIN_MS = 180_000L            // 3 menit
         private const val BREAK_MAX_MS = 300_000L            // 5 menit
