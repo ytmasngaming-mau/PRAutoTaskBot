@@ -266,6 +266,19 @@ class AutomationService : AccessibilityService() {
         }
     }
 
+    /** Layar tetap menyala selama AUTO: ON (tanpa perlu dicas); kembali normal saat AUTO: OFF. */
+    private fun applyKeepAwake() {
+        uiHandler.post {
+            val p = overlayParams ?: return@post
+            val v = overlay ?: return@post
+            val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            val has = (p.flags and flag) != 0
+            if (has == enabled) return@post
+            p.flags = if (enabled) p.flags or flag else p.flags and flag.inv()
+            try { windowManager?.updateViewLayout(v, p) } catch (_: Exception) {}
+        }
+    }
+
     private fun toggleEnabled() {
         enabled = !enabled
         if (enabled) {
@@ -297,6 +310,7 @@ class AutomationService : AccessibilityService() {
             text = if (enabled) "🤖 AUTO: ON" else "🤖 AUTO: OFF"
             setBackgroundColor(if (enabled) 0xEE2E7D32.toInt() else 0xEEC62828.toInt())
         }
+        applyKeepAwake()
         statusView?.text = "$statusText\n✔ $doneCount selesai | IG batch ${igDone % TASKS_PER_BREAK}/$TASKS_PER_BREAK"
     }
 
@@ -923,10 +937,14 @@ class AutomationService : AccessibilityService() {
                     val extra = if (pause.first == Platform.INSTAGRAM) {
                         Random.nextLong(EXTRA_PAUSE_MIN_MS, EXTRA_PAUSE_MAX_MS)
                     } else 0L
-                    blockedUntil[pause.first] = now + pause.second + extra
+                    // Jeda situs dibatasi 2 jam (kalau bacaan layar salah dan terbaca terlalu lama).
+                    // Kalau banner masih ada setelah itu, bot membacanya lagi dan menunggu sisanya.
+                    val sitePause = minOf(pause.second, MAX_SITE_PAUSE_MS)
+                    blockedUntil[pause.first] = now + sitePause + extra
                     staleList.add(pause.first)
                     setStatus(
-                        "Jeda situs ${pause.first.label}: ${fmtDur(pause.second)}" +
+                        "Jeda situs ${pause.first.label}: ${fmtDur(sitePause)}" +
+                            (if (pause.second > sitePause) " (terbaca ${fmtDur(pause.second)}, dibatasi)" else "") +
                             if (extra > 0) " + ${fmtDur(extra)} tambahan" else ""
                     )
                     return
@@ -1129,7 +1147,7 @@ class AutomationService : AccessibilityService() {
         nextAllowedAt = now + Random.nextLong(3000, 5000)
         if (donePlatform == Platform.INSTAGRAM && ++igDone % TASKS_PER_BREAK == 0) {
             // Khusus Instagram: tiap 10 misi selesai, Instagram istirahat 3-5 menit (TikTok tidak ikut jeda)
-            // Tiap kelipatan 30 misi Instagram: istirahat panjang 10-15 menit
+            // Tiap kelipatan 30 misi Instagram: istirahat panjang 5-7 menit
             val longBreak = igDone % LONG_BREAK_EVERY == 0
             val ms = if (longBreak) Random.nextLong(LONG_BREAK_MIN_MS, LONG_BREAK_MAX_MS)
             else Random.nextLong(BREAK_MIN_MS, BREAK_MAX_MS)
@@ -1549,13 +1567,14 @@ class AutomationService : AccessibilityService() {
         private val PRIORITY =
             if (TIKTOK_ENABLED) listOf(Platform.TIKTOK, Platform.INSTAGRAM) else listOf(Platform.INSTAGRAM)
         private const val TASKS_PER_BREAK = 10               // tiap 10 misi selesai -> istirahat
-        private const val BREAK_MIN_MS = 180_000L            // 3 menit
+        private const val BREAK_MIN_MS = 120_000L            // 2 menit
         private const val BREAK_MAX_MS = 300_000L            // 5 menit
         private const val LONG_BREAK_EVERY = 30              // tiap 30 misi Instagram -> istirahat panjang
-        private const val LONG_BREAK_MIN_MS = 600_000L       // 10 menit
-        private const val LONG_BREAK_MAX_MS = 900_000L       // 15 menit
+        private const val LONG_BREAK_MIN_MS = 300_000L       // 5 menit
+        private const val LONG_BREAK_MAX_MS = 420_000L       // 7 menit
         private const val EXTRA_PAUSE_MIN_MS = 300_000L      // tambahan setelah jeda situs selesai: 5 menit
-        private const val EXTRA_PAUSE_MAX_MS = 600_000L      // ... sampai 10 menit
+        private const val EXTRA_PAUSE_MAX_MS = 900_000L      // ... sampai 15 menit
+        private const val MAX_SITE_PAUSE_MS = 7_200_000L     // batas atas jeda situs yang dibaca dari layar: 2 jam
         private const val WAIT_REFRESH_MS = 60_000L         // saat semua platform jeda/habis: cek ulang tiap 1 menit
         private const val EMPTY_RETRY_IG_MS = 120_000L       // misi Instagram habis -> cek lagi 2 menit kemudian
         private const val EMPTY_RETRY_TIKTOK_MS = 300_000L   // misi TikTok habis -> cek lagi 5 menit kemudian
