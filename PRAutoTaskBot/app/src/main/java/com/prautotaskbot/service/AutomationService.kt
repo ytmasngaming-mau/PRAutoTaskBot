@@ -121,6 +121,8 @@ class AutomationService : AccessibilityService() {
     private var pageLoadUntil = 0L
     private var stallSince = 0L
     private var stallMarked = false
+    private var turboSite = false          // halaman tugas yang terbuka = web TurboAbonnes (bukan PR.SOCIAL)
+    private var turboUrl: String? = null   // alamat halaman tugas TurboAbonnes (dibaca dari kolom alamat Chrome)
     private var igPreTapAt = 0L         // waktu tombol Ikuti Instagram pertama terlihat (untuk jeda sebelum menekan)
     private var igPreTapDelay = 0L
     private var statusText = "Siap. Tekan tombol untuk mulai."
@@ -374,7 +376,8 @@ class AutomationService : AccessibilityService() {
             handleSocialApp(lines, now, appPlatform)
             return
         }
-        val looksPr = lines.any {
+        val pageLines = canonLines(lines)   // samakan teks web TurboAbonnes (Prancis/Indonesia) ke istilah PR.SOCIAL
+        val looksPr = pageLines.any {
             it.norm.contains("ikuti di instagram") || it.norm.contains("ikuti di tiktok") ||
                 it.norm.contains("periksa follow saya") || it.norm.contains("buka profil dan ikuti") ||
                 it.norm.contains("tugas saya") || it.norm.contains("jeda untuk menjaga") ||
@@ -383,7 +386,7 @@ class AutomationService : AccessibilityService() {
         }
         if (looksPr) {
             if (pkg != null) browserPkg = pkg
-            handlePr(lines, now)
+            handlePr(pageLines, now)
         } else {
             setStatus("Halaman Tugas tidak terlihat (OCR ${lines.size} baris)")
             markStall(now, "Halaman Tugas tidak terlihat")
@@ -857,6 +860,7 @@ class AutomationService : AccessibilityService() {
     // ---------------------------------------------------------------- Halaman tugas
 
     private fun handlePr(lines: List<OcrLine>, now: Long) {
+        if (turboSite && turboUrl == null) learnTurboUrl()
         val check = lines.firstOrNull { it.norm.contains("periksa follow saya") }
         val reviewed = lines.any { it.norm.contains("ditinjau") }
         val startBtn = lines.firstOrNull {
@@ -909,6 +913,11 @@ class AutomationService : AccessibilityService() {
 
         if (check == null && startBtn != null) {
             if (!canStartNew(now)) return
+            if (turboSite && lines.any { it.norm.contains("unggah bukti") }) {
+                // TurboAbonnes: misi "Bagikan gambar" butuh tangkapan layar, tidak dikerjakan bot
+                doRefresh(now, "Misi butuh tangkapan layar, dilewati")
+                return
+            }
             tap(startBtn.rect)
             phase = Phase.LIST
             phaseSince = now
@@ -1000,7 +1009,7 @@ class AutomationService : AccessibilityService() {
                     return
                 }
                 // 4. Klik logo platform dulu (setelah refresh halaman kembali ke "Semua")
-                if (selectPlatformTab(lines, now, want)) return
+                if (!turboSite && selectPlatformTab(lines, now, want)) return
                 // 5. Baru ambil tugas baru
                 listStep(lines, now, want)
             } else if (now - phaseSince > 15000) {
@@ -1128,7 +1137,16 @@ class AutomationService : AccessibilityService() {
     private fun tapLink(lines: List<OcrLine>) {
         val link = lines.firstOrNull { it.norm.contains(taskPlatform.domain) }
             ?: lines.firstOrNull { it.norm.contains("buka profil dan ikuti") }
-        if (link != null) tap(link.rect)
+        if (link != null) {
+            if (turboSite) {
+                // TurboAbonnes: ketuk bagian kiri teks link (di kanannya ada tombol "Copier/Salin")
+                val x = link.rect.left + minOf(link.rect.width() * 0.3f, 140f).toInt()
+                val y = link.rect.centerY()
+                tap(Rect(x - 5, y - 5, x + 5, y + 5))
+            } else {
+                tap(link.rect)
+            }
+        }
     }
 
     private fun canStartNew(now: Long): Boolean {
@@ -1517,6 +1535,89 @@ class AutomationService : AccessibilityService() {
 
     // ---------------------------------------------------------------- Aksi
 
+    // ---------------------------------------------------------------- Web TurboAbonnes (Prancis / terjemahan Chrome)
+
+    private fun deAccent(s: String): String =
+        java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+
+    private fun canonKey(text: String): String =
+        deAccent(text.lowercase()).replace(Regex("[’'`´]"), "").replace(Regex("\\s+"), " ").trim()
+
+    /** Teks asli web TurboAbonnes (Prancis) dan terjemahan Chrome (Indonesia) -> istilah PR.SOCIAL yang dipakai bot. */
+    private val canonRules: List<Pair<Regex, String>> by lazy {
+        listOf(
+            Regex("sabonner sur inst\\S*") to "ikuti di instagram",
+            Regex("berlangganan di inst\\S*") to "ikuti di instagram",
+            Regex("sabonner sur tiktok\\S*") to "ikuti di tiktok",
+            Regex("berlangganan di tiktok\\S*") to "ikuti di tiktok",
+            Regex("^commencer") to "mulai",
+            Regex("verifier mon abonnement|periksa langganan saya") to "periksa follow saya",
+            Regex("confirme ton abonnement|konfirmasikan langganan anda|konfirmasi langganan anda") to "konfirmasi follow anda",
+            Regex("ouvre le profil et abonne.?toi|buka profil dan berlangganan") to "buka profil dan ikuti",
+            Regex("annuler la tache") to "batalkan tugas",
+            Regex("le lien ne marche pas|tautan tersebut tidak berfungsi") to "tautan tidak berfungsi",
+            Regex("en cours|sedang berlangsung") to "sedang dikerjakan",
+            Regex("prochaine tache dans|tugas selanjutnya dalam") to "tugas berikutnya",
+            Regex("mes taches") to "tugas saya",
+            Regex("ajouter une capture|tambahkan tangkapan layar") to "unggah bukti"
+        )
+    }
+
+    private val turboMarkers = listOf(
+        "turboabonnes", "sabonner sur", "berlangganan di", "verifier mon abonnement", "periksa langganan",
+        "confirme ton abonnement", "konfirmasikan langganan", "prochaine tache", "commencer", "mes taches"
+    )
+    private val prMarkers = listOf(
+        "ikuti di instagram", "ikuti di tiktok", "periksa follow saya", "buka profil dan ikuti",
+        "pilih tempat bekerja", "jeda untuk menjaga"
+    )
+
+    private fun canonLines(lines: List<OcrLine>): List<OcrLine> {
+        var turboSeen = false
+        var prSeen = false
+        val out = ArrayList<OcrLine>(lines.size)
+        for (l in lines) {
+            val key = canonKey(l.text)
+            if (turboMarkers.any { key.contains(it) }) turboSeen = true
+            if (prMarkers.any { l.norm.contains(it) }) prSeen = true
+            var t = key
+            for ((re, rep) in canonRules) t = re.replace(t, rep)
+            out.add(if (t != key) OcrLine(t, l.rect, l.words) else l)
+        }
+        if (turboSeen) turboSite = true else if (prSeen) turboSite = false
+        return out
+    }
+
+    /** Baca alamat halaman tugas dari kolom alamat Chrome (supaya refresh bisa membuka halaman yang sama). */
+    private fun learnTurboUrl() {
+        val root = rootInActiveWindow ?: return
+        try {
+            walkNodes(root) { n ->
+                if (turboUrl == null && n.viewIdResourceName?.endsWith(":id/url_bar") == true) {
+                    val t = n.text?.toString()?.trim().orEmpty()
+                    if (t.contains("turboabonnes")) {
+                        turboUrl = if (t.startsWith("http")) t else "https://$t"
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Cadangan kalau alamat web belum diketahui: tarik layar dari atas ke bawah (pull to refresh). */
+    private fun swipeRefresh() {
+        val w = resources.displayMetrics.widthPixels
+        val h = resources.displayMetrics.heightPixels
+        val path = Path().apply {
+            moveTo(w / 2f, h * 0.30f)
+            lineTo(w / 2f, h * 0.80f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 450))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }
+
     private fun launchBrowser() {
         val pkg = browserPkg ?: return
         try {
@@ -1529,8 +1630,17 @@ class AutomationService : AccessibilityService() {
 
     private fun refreshPage() {
         val pkg = browserPkg ?: return
+        var url = TASKS_URL
+        if (turboSite) {
+            val u = turboUrl ?: TURBO_URL.ifBlank { null }
+            if (u == null) {
+                swipeRefresh()   // alamat web belum diketahui: tarik layar ke bawah untuk refresh
+                return
+            }
+            url = u
+        }
         try {
-            val i = Intent(Intent.ACTION_VIEW, Uri.parse(TASKS_URL))
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 .setPackage(pkg)
                 // pakai ulang tab yang sama (tidak menumpuk tab baru) di Chrome
                 .putExtra("com.android.browser.application_id", packageName)
@@ -1588,6 +1698,8 @@ class AutomationService : AccessibilityService() {
         private const val PAGE_LOAD_WAIT = 4_500L
         private const val MAX_TASK_REFRESH = 3
         private const val TASKS_URL = "https://pr.social/tasks"
+        // Alamat halaman tugas TurboAbonnes. Kosong = dibaca otomatis dari kolom alamat Chrome.
+        private const val TURBO_URL = ""
         private val FOLLOW_WORDS = setOf("ikuti", "follow")
         private val FOLLOWING_WORDS = setOf("mengikuti", "following", "diminta", "requested")
         private val ANCHOR_WORDS = setOf(
