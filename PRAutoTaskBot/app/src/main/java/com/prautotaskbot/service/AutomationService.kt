@@ -96,6 +96,7 @@ class AutomationService : AccessibilityService() {
     private var tabTaps = 0
     private var tabTapsFor: Platform? = null
     private val blockedUntil = mutableMapOf<Platform, Long>()   // jeda dari situs / pembatasan app
+    private val blockReason = mutableMapOf<Platform, String>()  // alasan jeda (ditampilkan di status supaya jelas asalnya)
     private val emptyUntil = mutableMapOf<Platform, Long>()     // misi follow platform ini habis
     private var waitingAll = false
     private val zeroTicks = mutableMapOf<Platform, Int>()   // berapa tick berturut-turut angka tab = 0
@@ -127,7 +128,20 @@ class AutomationService : AccessibilityService() {
     private var igPreTapDelay = 0L
     private var statusText = "Siap. Tekan tombol untuk mulai."
 
+    /** TES SEMENTARA: buka profil Instagram dengan aplikasi tertentu (biasa / Lite), dari service seperti yang akan dilakukan bot. */
+    fun testOpenInstagram(pkg: String) {
+        try {
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/instagram"))
+                .setPackage(pkg)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Gagal membuka $pkg (aplikasinya terpasang?)", Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun onServiceConnected() {
+        instance = this
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         showOverlay()
@@ -151,6 +165,7 @@ class AutomationService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         stopAll()
         super.onDestroy()
     }
@@ -503,7 +518,10 @@ class AutomationService : AccessibilityService() {
                 Toast.makeText(this, "Instagram membatasi aksi. Bot dimatikan.", Toast.LENGTH_LONG).show()
             } else {
                 // TikTok dibatasi: istirahatkan TikTok 30 menit, batalkan tugas, lanjut Instagram
-                if (now >= (blockedUntil[platform] ?: 0L)) blockedUntil[platform] = now + RESTRICT_BLOCK_MS
+                if (now >= (blockedUntil[platform] ?: 0L)) {
+                    blockedUntil[platform] = now + RESTRICT_BLOCK_MS
+                    blockReason[platform] = "akun dibatasi"
+                }
                 staleList.add(platform)
                 cancelAfterReturn = true
                 returnToBrowser(now, "TikTok membatasi aksi, istirahat ${RESTRICT_BLOCK_MS / 60_000} menit")
@@ -950,6 +968,7 @@ class AutomationService : AccessibilityService() {
                     // Kalau banner masih ada setelah itu, bot membacanya lagi dan menunggu sisanya.
                     val sitePause = minOf(pause.second, MAX_SITE_PAUSE_MS)
                     blockedUntil[pause.first] = now + sitePause + extra
+                    blockReason[pause.first] = "banner jeda web ${fmtDur(sitePause)} + tambahan ${fmtDur(extra)}"
                     staleList.add(pause.first)
                     setStatus(
                         "Jeda situs ${pause.first.label}: ${fmtDur(sitePause)}" +
@@ -991,9 +1010,15 @@ class AutomationService : AccessibilityService() {
                         doRefresh(now, "Cek ulang misi saat menunggu")
                         return
                     }
+                    val reason = PRIORITY.minByOrNull {
+                        maxOf(blockedUntil[it] ?: 0L, emptyUntil[it] ?: 0L)
+                    }?.let { pl ->
+                        if ((emptyUntil[pl] ?: 0L) >= (blockedUntil[pl] ?: 0L)) "misi habis di daftar"
+                        else blockReason[pl] ?: "jeda"
+                    } ?: "jeda"
                     setStatus(
                         (if (TIKTOK_ENABLED) "TikTok & Instagram" else "Instagram") +
-                            " jeda/habis. Tunggu ${fmtDur(wait)}…"
+                            " jeda/habis ($reason). Tunggu ${fmtDur(wait)}…"
                     )
                     return
                 }
@@ -1170,6 +1195,7 @@ class AutomationService : AccessibilityService() {
             val ms = if (longBreak) Random.nextLong(LONG_BREAK_MIN_MS, LONG_BREAK_MAX_MS)
             else Random.nextLong(BREAK_MIN_MS, BREAK_MAX_MS)
             blockedUntil[Platform.INSTAGRAM] = now + ms
+            blockReason[Platform.INSTAGRAM] = if (longBreak) "istirahat tiap 30 misi" else "istirahat tiap 10 misi"
             staleList.add(Platform.INSTAGRAM)
             setStatus("☕ $igDone misi Instagram selesai. Instagram istirahat ${fmtDur(ms)}…")
         } else {
@@ -1668,6 +1694,7 @@ class AutomationService : AccessibilityService() {
     }
 
     companion object {
+        @Volatile var instance: AutomationService? = null
         private const val IG_PACKAGE = "com.instagram.android"
         private val TIKTOK_PACKAGES = setOf(
             "com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go"
