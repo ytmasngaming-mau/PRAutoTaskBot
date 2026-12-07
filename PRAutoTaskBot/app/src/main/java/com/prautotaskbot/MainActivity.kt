@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.prautotaskbot.databinding.ActivityMainBinding
+import com.prautotaskbot.service.AutomationService
 import com.prautotaskbot.service.FloatingBubbleService
 import com.prautotaskbot.service.ScreenCaptureService
 import kotlinx.coroutines.flow.first
@@ -26,9 +27,22 @@ class MainActivity : AppCompatActivity() {
         // Cek permission overlay saat startup (untuk floating bubble)
         checkOverlayPermission()
 
+        // TES SEMENTARA: buka Instagram dengan aplikasi tertentu lewat service aksesibilitas
+        binding.btnTestIg.setOnClickListener { testOpenInstagram("com.instagram.android") }
+        binding.btnTestLite.setOnClickListener { testOpenInstagram("com.instagram.lite") }
+
         // HP Android 10 ke bawah: minta izin rekam layar supaya bot bisa membaca layar
         if (Build.VERSION.SDK_INT < 30 && !ScreenCaptureService.isReady()) {
             startActivity(Intent(this, ScreenCapturePermissionActivity::class.java))
+        }
+    }
+
+    private fun testOpenInstagram(pkg: String) {
+        val svc = AutomationService.instance
+        if (svc == null) {
+            Toast.makeText(this, "Nyalakan Aksesibilitas dulu (langkah 2)", Toast.LENGTH_LONG).show()
+        } else {
+            svc.testOpenInstagram(pkg)
         }
     }
 
