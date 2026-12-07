@@ -1,6 +1,7 @@
 package com.prautotaskbot.service
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Bitmap
@@ -20,6 +21,7 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -95,21 +97,21 @@ class AutomationService : AccessibilityService() {
     private var taskPlatform = Platform.INSTAGRAM
     private var tabTaps = 0
     private var tabTapsFor: Platform? = null
-    private val blockedUntil = mutableMapOf<Platform, Long>()   // jeda dari situs / pembatasan app
-    private val blockReason = mutableMapOf<Platform, String>()  // alasan jeda (ditampilkan di status supaya jelas asalnya)
-    private val emptyUntil = mutableMapOf<Platform, Long>()     // misi follow platform ini habis
+    private var blockedUntil = mutableMapOf<Platform, Long>()   // jeda dari situs / pembatasan app
+    private var blockReason = mutableMapOf<Platform, String>()  // alasan jeda (ditampilkan di status supaya jelas asalnya)
+    private var emptyUntil = mutableMapOf<Platform, Long>()     // misi follow platform ini habis
     private var waitingAll = false
-    private val zeroTicks = mutableMapOf<Platform, Int>()   // berapa tick berturut-turut angka tab = 0
+    private var zeroTicks = mutableMapOf<Platform, Int>()   // berapa tick berturut-turut angka tab = 0
     private var loadingTicks = 0
     private var lastProfileHdr = ""            // judul profil terakhir yang sudah diproses
     private var acceptedProfileHdr: String? = null // profil beda nama dari situs yang diterima
     private var mismatchHdr = ""
     private var mismatchSince = 0L
     private var refreshAfterDone = false   // refresh web setiap satu misi selesai
-    private val lastCount = mutableMapOf<Platform, Int>()      // angka di tab platform (jumlah misi)
-    private val emptyAtCount = mutableMapOf<Platform, Int>()   // jumlah misi saat platform ditandai habis
+    private var lastCount = mutableMapOf<Platform, Int>()      // angka di tab platform (jumlah misi)
+    private var emptyAtCount = mutableMapOf<Platform, Int>()   // jumlah misi saat platform ditandai habis
     private var sheetTries = 0
-    private val staleList = mutableSetOf<Platform>()   // platform yang daftarnya sudah basi karena jeda
+    private var staleList = mutableSetOf<Platform>()   // platform yang daftarnya sudah basi karena jeda
     private var lastLikeCancelAt = 0L
     private var likeCancelTries = 0
     private var igDone = 0   // misi Instagram selesai (untuk jeda tiap 10 misi)
@@ -128,6 +130,323 @@ class AutomationService : AccessibilityService() {
     private var igPreTapDelay = 0L
     private var statusText = "Siap. Tekan tombol untuk mulai."
 
+    private class WinPair(val tag: String, val browser: String, val ig: String)
+
+    /** Keadaan satu pekerja (satu pasangan jendela: browser + Instagram). */
+    private class Worker(val pair: WinPair) {
+        var phase: Phase = Phase.LIST
+        var phaseSince: Long = 0L
+        var checkAttempts: Int = 0
+        var igRetries: Int = 0
+        var igAttempts: Int = 0
+        var targetUser: String? = null
+        var tapY: Int = -1
+        var verifiedFollow: Boolean = false
+        var cancelAfterReturn: Boolean = false
+        var idleTicks: Int = 0
+        var lastRefreshAt: Long = 0L
+        var nextAllowedAt: Long = 0L
+        var taskPlatform: Platform = Platform.INSTAGRAM
+        var tabTaps: Int = 0
+        var tabTapsFor: Platform? = null
+        var waitingAll: Boolean = false
+        var loadingTicks: Int = 0
+        var lastProfileHdr: String = ""
+        var acceptedProfileHdr: String? = null
+        var mismatchHdr: String = ""
+        var mismatchSince: Long = 0L
+        var refreshAfterDone: Boolean = false
+        var sheetTries: Int = 0
+        var lastLikeCancelAt: Long = 0L
+        var likeCancelTries: Int = 0
+        var igDone: Int = 0
+        var shotSeenTicks: Int = 0
+        var lastTabTapAt: Long = 0L
+        var resumeTaps: Int = 0
+        var lastResumeAt: Long = 0L
+        var linkWaitSince: Long = 0L
+        var taskRefreshes: Int = 0
+        var pageLoadUntil: Long = 0L
+        var stallSince: Long = 0L
+        var igPreTapAt: Long = 0L
+        var igPreTapDelay: Long = 0L
+        var blockedUntil: MutableMap<Platform, Long> = mutableMapOf()
+        var blockReason: MutableMap<Platform, String> = mutableMapOf()
+        var emptyUntil: MutableMap<Platform, Long> = mutableMapOf()
+        var zeroTicks: MutableMap<Platform, Int> = mutableMapOf()
+        var lastCount: MutableMap<Platform, Int> = mutableMapOf()
+        var emptyAtCount: MutableMap<Platform, Int> = mutableMapOf()
+        var staleList: MutableSet<Platform> = mutableSetOf()
+    }
+
+    private fun loadWorker(w: Worker) {
+        phase = w.phase
+        phaseSince = w.phaseSince
+        checkAttempts = w.checkAttempts
+        igRetries = w.igRetries
+        igAttempts = w.igAttempts
+        targetUser = w.targetUser
+        tapY = w.tapY
+        verifiedFollow = w.verifiedFollow
+        cancelAfterReturn = w.cancelAfterReturn
+        idleTicks = w.idleTicks
+        lastRefreshAt = w.lastRefreshAt
+        nextAllowedAt = w.nextAllowedAt
+        taskPlatform = w.taskPlatform
+        tabTaps = w.tabTaps
+        tabTapsFor = w.tabTapsFor
+        waitingAll = w.waitingAll
+        loadingTicks = w.loadingTicks
+        lastProfileHdr = w.lastProfileHdr
+        acceptedProfileHdr = w.acceptedProfileHdr
+        mismatchHdr = w.mismatchHdr
+        mismatchSince = w.mismatchSince
+        refreshAfterDone = w.refreshAfterDone
+        sheetTries = w.sheetTries
+        lastLikeCancelAt = w.lastLikeCancelAt
+        likeCancelTries = w.likeCancelTries
+        igDone = w.igDone
+        shotSeenTicks = w.shotSeenTicks
+        lastTabTapAt = w.lastTabTapAt
+        resumeTaps = w.resumeTaps
+        lastResumeAt = w.lastResumeAt
+        linkWaitSince = w.linkWaitSince
+        taskRefreshes = w.taskRefreshes
+        pageLoadUntil = w.pageLoadUntil
+        stallSince = w.stallSince
+        igPreTapAt = w.igPreTapAt
+        igPreTapDelay = w.igPreTapDelay
+        blockedUntil = w.blockedUntil
+        blockReason = w.blockReason
+        emptyUntil = w.emptyUntil
+        zeroTicks = w.zeroTicks
+        lastCount = w.lastCount
+        emptyAtCount = w.emptyAtCount
+        staleList = w.staleList
+        stallMarked = false
+    }
+
+    private fun saveWorker(w: Worker) {
+        w.phase = phase
+        w.phaseSince = phaseSince
+        w.checkAttempts = checkAttempts
+        w.igRetries = igRetries
+        w.igAttempts = igAttempts
+        w.targetUser = targetUser
+        w.tapY = tapY
+        w.verifiedFollow = verifiedFollow
+        w.cancelAfterReturn = cancelAfterReturn
+        w.idleTicks = idleTicks
+        w.lastRefreshAt = lastRefreshAt
+        w.nextAllowedAt = nextAllowedAt
+        w.taskPlatform = taskPlatform
+        w.tabTaps = tabTaps
+        w.tabTapsFor = tabTapsFor
+        w.waitingAll = waitingAll
+        w.loadingTicks = loadingTicks
+        w.lastProfileHdr = lastProfileHdr
+        w.acceptedProfileHdr = acceptedProfileHdr
+        w.mismatchHdr = mismatchHdr
+        w.mismatchSince = mismatchSince
+        w.refreshAfterDone = refreshAfterDone
+        w.sheetTries = sheetTries
+        w.lastLikeCancelAt = lastLikeCancelAt
+        w.likeCancelTries = likeCancelTries
+        w.igDone = igDone
+        w.shotSeenTicks = shotSeenTicks
+        w.lastTabTapAt = lastTabTapAt
+        w.resumeTaps = resumeTaps
+        w.lastResumeAt = lastResumeAt
+        w.linkWaitSince = linkWaitSince
+        w.taskRefreshes = taskRefreshes
+        w.pageLoadUntil = pageLoadUntil
+        w.stallSince = stallSince
+        w.igPreTapAt = igPreTapAt
+        w.igPreTapDelay = igPreTapDelay
+        w.blockedUntil = blockedUntil
+        w.blockReason = blockReason
+        w.emptyUntil = emptyUntil
+        w.zeroTicks = zeroTicks
+        w.lastCount = lastCount
+        w.emptyAtCount = emptyAtCount
+        w.staleList = staleList
+    }
+
+    // ---------------------------------------------------------------- Mode jendela melayang (beberapa pasang jendela sekaligus)
+
+    private val winPairs = listOf(
+        WinPair("A", "com.chrome.beta", "com.instagram.android"),
+        WinPair("B", "com.android.chrome", "com.instagram.lite")
+    )
+    private val workers = mutableMapOf<String, Worker>()
+    private var winRound = -1
+    private var winActive = false
+    private var viewX = 0
+    private var viewY = 0
+    private var viewWidth = 0
+    private var viewHeight = 0
+    private var currentIgPkg = "com.instagram.android"
+    private var knownRects: List<Pair<String, Rect>> = emptyList()   // semua jendela pasangan yang terlihat (paket, batas)
+
+    private var curTag = ""
+    private var curTargetPkg = ""
+    private fun workerTag(): String = curTag
+
+    private fun viewW(): Int = if (winActive) viewWidth else resources.displayMetrics.widthPixels
+    private fun viewH(): Int = if (winActive) viewHeight else resources.displayMetrics.heightPixels
+
+    /** Pasangan jendela melayang (browser + Instagram) yang sama-sama terlihat. Kosong = pakai mode layar penuh biasa. */
+    private fun findWindowPairs(): List<Triple<WinPair, Rect, Rect>> {
+        val ws = try { windows } catch (e: Exception) { null }
+        if (ws.isNullOrEmpty()) return emptyList()
+        val sw = resources.displayMetrics.widthPixels
+        val sh = resources.displayMetrics.heightPixels
+        val found = mutableMapOf<String, Rect>()
+        for (w in ws) {
+            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val pkg = try { w.root?.packageName?.toString() } catch (e: Exception) { null } ?: continue
+            val r = Rect()
+            w.getBoundsInScreen(r)
+            if (r.width() >= sw * 0.9 && r.height() >= sh * 0.9) continue   // layar penuh = bukan jendela melayang
+            if (!found.containsKey(pkg)) found[pkg] = r
+        }
+        knownRects = found.entries.map { it.key to it.value }
+        val out = ArrayList<Triple<WinPair, Rect, Rect>>()
+        for (p in winPairs) {
+            val b = found[p.browser]
+            val i = found[p.ig]
+            if (b != null && i != null) out.add(Triple(p, b, i))
+        }
+        return out
+    }
+
+    private fun cropTo(bmp: Bitmap, r: Rect): Rect? {
+        val x = r.left.coerceIn(0, bmp.width - 1)
+        val y = r.top.coerceIn(0, bmp.height - 1)
+        val w = minOf(r.right, bmp.width) - x
+        val h = minOf(r.bottom, bmp.height) - y
+        return if (w < 120 || h < 120) null else Rect(x, y, x + w, y + h)
+    }
+
+    /** Baca tulisan di satu jendela: dipotong, diperbesar supaya tulisan kecil terbaca, lalu dikembalikan ke ukuran jendela. */
+    private suspend fun ocrWindow(bmp: Bitmap, r: Rect): List<OcrLine> {
+        val crop = Bitmap.createBitmap(bmp, r.left, r.top, r.width(), r.height())
+        val f = (resources.displayMetrics.widthPixels * 0.9f / r.width()).coerceIn(1f, 3f)
+        val scaled = if (f > 1.05f) Bitmap.createScaledBitmap(crop, (r.width() * f).toInt(), (r.height() * f).toInt(), true) else crop
+        val raw = ocr(scaled)
+        if (scaled !== crop) scaled.recycle()
+        crop.recycle()
+        if (f <= 1.05f) return raw
+        fun back(x: Rect) = Rect((x.left / f).toInt(), (x.top / f).toInt(), (x.right / f).toInt(), (x.bottom / f).toInt())
+        return raw.map { l -> OcrLine(l.text, back(l.rect), l.words.map { OcrWord(it.raw, back(it.rect)) }) }
+    }
+
+    private suspend fun windowTick(now: Long, pairs: List<Triple<WinPair, Rect, Rect>>) {
+        winRound = (winRound + 1) % pairs.size
+        val (pair, bRect, iRect) = pairs[winRound]
+        val w = workers.getOrPut(pair.tag) { Worker(pair) }
+        loadWorker(w)
+        curTag = pair.tag
+        winActive = true
+        browserPkg = pair.browser
+        currentIgPkg = pair.ig
+        try {
+            if (now < pageLoadUntil) {
+                setStatus("[${pair.tag}] Memuat ulang halaman…")
+                return
+            }
+            if (linkWatchdog(now)) return
+            val bmp = captureBitmap()
+            if (bmp == null) {
+                if (lastShotError == -10) setStatus("Menunggu izin rekam layar: pilih 'Mulai sekarang'")
+                else setStatus("Gagal potret layar (kode $lastShotError)")
+                return
+            }
+            val igPhase = phase == Phase.IN_INSTAGRAM || phase == Phase.IG_CLICKED
+            curTargetPkg = if (igPhase) pair.ig else pair.browser
+            val area = cropTo(bmp, if (igPhase) iRect else bRect)
+            if (area == null) {
+                bmp.recycle()
+                setStatus("[${pair.tag}] Jendela terlalu kecil")
+                return
+            }
+            viewX = area.left
+            viewY = area.top
+            viewWidth = area.width()
+            viewHeight = area.height()
+            val all = ocrWindow(bmp, area)
+            bmp.recycle()
+            val ov = Rect(overlayRect()).apply { offset(-viewX, -viewY) }
+            // Buang tulisan yang sebenarnya milik jendela lain di atasnya (misalnya jendela melayang menutupi layar terbelah)
+            val targetPkg = if (igPhase) pair.ig else pair.browser
+            val maskRects = knownRects.filter { it.first != targetPkg }.map { it.second }
+            val lines = all.filter { l ->
+                val cx = l.rect.centerX()
+                val cy = l.rect.centerY()
+                !ov.contains(cx, cy) && maskRects.none { it.contains(viewX + cx, viewY + cy) }
+            }
+            if (igPhase) {
+                handleSocialApp(lines, now, Platform.INSTAGRAM)
+            } else {
+                val pageLines = canonLines(lines)
+                val looksPr = pageLines.any {
+                    it.norm.contains("ikuti di instagram") || it.norm.contains("ikuti di tiktok") ||
+                        it.norm.contains("periksa follow saya") || it.norm.contains("buka profil dan ikuti") ||
+                        it.norm.contains("tugas saya") || it.norm.contains("jeda untuk menjaga") ||
+                        it.norm.contains("tugas sedang dikerjakan") || it.norm.contains("batalkan tugas") ||
+                        it.norm.contains("buka postingan") || it.norm.contains("pilih tempat bekerja")
+                }
+                if (looksPr) {
+                    handlePr(pageLines, now)
+                } else {
+                    setStatus("[${pair.tag}] Halaman Tugas tidak terlihat (OCR ${lines.size} baris)")
+                    markStall(now, "Halaman Tugas tidak terlihat")
+                }
+            }
+        } finally {
+            if (!stallMarked) stallSince = 0L
+            winActive = false
+            saveWorker(w)
+        }
+    }
+
+    /** Baca nama akun dari teks link "instagram.com/akun" di jendela browser lewat pohon aksesibilitas (teks asli, tanpa OCR). */
+    private fun exactLinkUser(pkg: String): String? {
+        val ws = try { windows } catch (e: Exception) { null }
+        if (ws.isNullOrEmpty()) return null
+        val re = Regex("instagram\\.com/([A-Za-z0-9._]+)")
+        for (w in ws) {
+            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val root = try { w.root } catch (e: Exception) { null } ?: continue
+            if (root.packageName?.toString() != pkg) continue
+            var found: String? = null
+            walkNodes(root) { n ->
+                if (found == null && n.isVisibleToUser) {
+                    val t = (n.text?.toString() ?: n.contentDescription?.toString() ?: "")
+                    val m = re.find(t)
+                    if (m != null) found = m.groupValues[1].trimEnd('.')
+                }
+            }
+            if (!found.isNullOrEmpty()) return found
+        }
+        return null
+    }
+
+    /** Buka profil Instagram dengan aplikasi yang tepat (biasa / Lite) untuk pasangan jendela ini. */
+    private fun openIgForced() {
+        // Nama akun diambil PERSIS dari teks link di halaman (bukan hasil baca OCR) supaya tidak salah satu huruf pun.
+        val exact = exactLinkUser(browserPkg ?: "")
+        if (exact != null) targetUser = exact.lowercase()
+        val user = exact ?: targetUser ?: return
+        try {
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/$user/"))
+                .setPackage(currentIgPkg)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+        } catch (_: Exception) {
+        }
+    }
+
     /** TES SEMENTARA: buka profil Instagram dengan aplikasi tertentu (biasa / Lite), dari service seperti yang akan dilakukan bot. */
     fun testOpenInstagram(pkg: String) {
         try {
@@ -143,6 +462,12 @@ class AutomationService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
         super.onServiceConnected()
+        try {
+            val info = serviceInfo
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            serviceInfo = info
+        } catch (_: Exception) {
+        }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         showOverlay()
         startLoop()
@@ -316,6 +641,8 @@ class AutomationService : AccessibilityService() {
             shotSeenTicks = 0
             pageLoadUntil = 0L
             stallSince = 0L
+            workers.clear()
+            winRound = -1
             setStatus("Bot jalan. Buka halaman Tugas.")
         } else {
             setStatus("Bot dimatikan.")
@@ -332,7 +659,7 @@ class AutomationService : AccessibilityService() {
     }
 
     private fun setStatus(s: String) {
-        statusText = s
+        statusText = if (winActive && !s.startsWith("[")) "[${workerTag()}] $s" else s
         refreshUi()
     }
 
@@ -363,6 +690,13 @@ class AutomationService : AccessibilityService() {
         val now = System.currentTimeMillis()
         val pkg = rootInActiveWindow?.packageName?.toString() ?: currentPkg
         if (pkg == packageName) return
+
+        // Mode jendela melayang: kalau ada pasangan jendela (browser + Instagram) yang melayang, kerjakan per jendela
+        val winPairsNow = findWindowPairs()
+        if (winPairsNow.isNotEmpty()) {
+            windowTick(now, winPairsNow)
+            return
+        }
 
         // Halaman baru di-refresh: tunggu selesai dimuat
         if (now < pageLoadUntil) {
@@ -529,7 +863,7 @@ class AutomationService : AccessibilityService() {
             return
         }
 
-        val h = resources.displayMetrics.heightPixels
+        val h = viewH()
         val allWords = lines.flatMap { it.words }
 
         // Batas atas: di bawah baris statistik (postingan/pengikut)
@@ -796,6 +1130,7 @@ class AutomationService : AccessibilityService() {
     }
 
     private fun nodesContainTarget(t: String): Boolean {
+        if (winActive) return false
         val root = rootInActiveWindow ?: return false
         var found = false
         walkNodes(root) { n ->
@@ -810,6 +1145,7 @@ class AutomationService : AccessibilityService() {
 
     /** Cari tombol Ikuti / Mengikuti lewat pohon aksesibilitas, di area profil. Pair(tombolIkuti, tombolMengikuti). */
     private fun findButtonNodes(topLimit: Int, bottomLimit: Int): Pair<Rect?, Rect?> {
+        if (winActive) return Pair(null, null)
         val root = rootInActiveWindow ?: return Pair(null, null)
         val follows = mutableListOf<Rect>()
         val followings = mutableListOf<Rect>()
@@ -954,7 +1290,7 @@ class AutomationService : AccessibilityService() {
 
         if (!modalOpen) {
             if (phase == Phase.LIST) {
-                val h = resources.displayMetrics.heightPixels
+                val h = viewH()
                 // 1. Ada "Tugas sedang dikerjakan": kerjakan yang itu dulu (prioritas utama)
                 if (resumeInProgress(lines, now)) return
                 // 2. Banner jeda dari situs (batas 50 misi): tandai platform itu, tambah jeda 5-10 menit
@@ -1122,7 +1458,7 @@ class AutomationService : AccessibilityService() {
 
     private fun listStep(lines: List<OcrLine>, now: Long, platform: Platform) {
         if (!canStartNew(now)) return
-        val h = resources.displayMetrics.heightPixels
+        val h = viewH()
         val row = lines
             .filter {
                 it.norm.contains(platform.rowKey) && !it.norm.contains("suka") &&
@@ -1160,6 +1496,10 @@ class AutomationService : AccessibilityService() {
     }
 
     private fun tapLink(lines: List<OcrLine>) {
+        if (winActive) {
+            openIgForced()
+            return
+        }
         val link = lines.firstOrNull { it.norm.contains(taskPlatform.domain) }
             ?: lines.firstOrNull { it.norm.contains("buka profil dan ikuti") }
         if (link != null) {
@@ -1336,7 +1676,7 @@ class AutomationService : AccessibilityService() {
     /** Angka jumlah misi di tab Instagram / TikTok (posisi tab dihitung dari geometri, sama seperti klik tab). */
     private fun tabCounts(lines: List<OcrLine>): Map<Platform, Int> {
         val semua = lines.filter { it.norm == "semua" }.minByOrNull { it.rect.top } ?: return emptyMap()
-        val w = resources.displayMetrics.widthPixels
+        val w = viewW()
         val row = lines.filter {
             abs(it.rect.centerY() - semua.rect.centerY()) < 45 && it.rect.centerX() > semua.rect.centerX()
         }
@@ -1404,7 +1744,7 @@ class AutomationService : AccessibilityService() {
 
     /** Klik logo platform (urutan tab: Semua, Instagram, TikTok, ...). true = masih sibuk di langkah ini. */
     private fun selectPlatformTab(lines: List<OcrLine>, now: Long, want: Platform): Boolean {
-        val h = resources.displayMetrics.heightPixels
+        val h = viewH()
         if (shownPlatform(lines, h) == want) {
             tabTaps = 0
             tabTapsFor = null
@@ -1425,7 +1765,7 @@ class AutomationService : AccessibilityService() {
             setStatus("Mencari tab ${want.label}…")
             return true
         }
-        val w = resources.displayMetrics.widthPixels
+        val w = viewW()
         val idx = if (want == Platform.INSTAGRAM) 0 else 1   // urutan tab: Semua, Instagram, TikTok, ..., +N
         val rowItems = lines.filter {
             abs(it.rect.centerY() - semua.rect.centerY()) < 45 && it.rect.centerX() > semua.rect.centerX()
@@ -1540,7 +1880,7 @@ class AutomationService : AccessibilityService() {
         }
         lastTabTapAt = now
         val want = choosePlatform(now) ?: Platform.INSTAGRAM
-        val h = resources.displayMetrics.heightPixels
+        val h = viewH()
         val label = lines.firstOrNull { it.norm == want.label.lowercase() && it.rect.centerY() > h * 0.3 }
         if (label != null && sheetTries < 3) {
             sheetTries++
@@ -1616,6 +1956,7 @@ class AutomationService : AccessibilityService() {
 
     /** Baca alamat halaman tugas dari kolom alamat Chrome (supaya refresh bisa membuka halaman yang sama). */
     private fun learnTurboUrl() {
+        if (winActive) return
         val root = rootInActiveWindow ?: return
         try {
             walkNodes(root) { n ->
@@ -1645,6 +1986,7 @@ class AutomationService : AccessibilityService() {
     }
 
     private fun launchBrowser() {
+        if (winActive) return
         val pkg = browserPkg ?: return
         try {
             packageManager.getLaunchIntentForPackage(pkg)?.let {
@@ -1677,11 +2019,28 @@ class AutomationService : AccessibilityService() {
 
     private fun tap(r: Rect): Boolean {
         if (r.isEmpty) return false
-        val path = Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
+        val offX = if (winActive) viewX else 0
+        val offY = if (winActive) viewY else 0
+        var px = r.exactCenterX() + offX
+        val py = r.exactCenterY() + offY
+        if (winActive) {
+            // Titik ketuk tertutup jendela lain (misalnya jendela melayang)? Geser ke bagian tombol yang tidak tertutup.
+            val others = knownRects.filter { it.first != curTargetPkg }.map { it.second }
+            if (others.any { it.contains(px.toInt(), py.toInt()) }) {
+                for (f in listOf(0.25f, 0.15f, 0.35f, 0.75f, 0.85f)) {
+                    val cx = r.left + r.width() * f + offX
+                    if (others.none { it.contains(cx.toInt(), py.toInt()) }) {
+                        px = cx
+                        break
+                    }
+                }
+            }
+        }
+        val path = Path().apply { moveTo(px, py) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 90))
             .build()
-        if (overlayRect().contains(r.centerX(), r.centerY())) {
+        if (overlayRect().contains(px.toInt(), py.toInt())) {
             // titik ketuk tertutup bubble: tembuskan sentuhan sebentar supaya tidak malah menekan bubble
             setOverlayTouchable(false)
             uiHandler.postDelayed({
