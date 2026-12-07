@@ -145,5 +145,38 @@
             android:textColor="@color/text_primary"
             android:textSize="15sp" />
 
+        <!-- TES SEMENTARA -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Tes sementara"
+            android:textColor="@color/secondary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:lineSpacingExtra="4dp"
+            android:text="Untuk tes jendela melayang. Aksesibilitas harus sudah menyala. Tekan tombol, lalu lihat Instagram terbuka di jendela mana. Bagian ini akan dihapus nanti."
+            android:textColor="@color/text_primary"
+            android:textSize="15sp" />
+
+        <Button
+            android:id="@+id/btnTestIg"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Tes: buka Instagram biasa" />
+
+        <Button
+            android:id="@+id/btnTestLite"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:layout_marginBottom="24dp"
+            android:text="Tes: buka Instagram Lite" />
+
     </LinearLayout>
 </ScrollView>
