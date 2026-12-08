@@ -170,6 +170,7 @@ class AutomationService : AccessibilityService() {
         var stallSince: Long = 0L
         var igPreTapAt: Long = 0L
         var igPreTapDelay: Long = 0L
+        var followSeenTicks: Int = 0
         var blockedUntil: MutableMap<Platform, Long> = mutableMapOf()
         var blockReason: MutableMap<Platform, String> = mutableMapOf()
         var emptyUntil: MutableMap<Platform, Long> = mutableMapOf()
@@ -216,6 +217,7 @@ class AutomationService : AccessibilityService() {
         stallSince = w.stallSince
         igPreTapAt = w.igPreTapAt
         igPreTapDelay = w.igPreTapDelay
+        followSeenTicks = w.followSeenTicks
         blockedUntil = w.blockedUntil
         blockReason = w.blockReason
         emptyUntil = w.emptyUntil
@@ -263,6 +265,7 @@ class AutomationService : AccessibilityService() {
         w.stallSince = stallSince
         w.igPreTapAt = igPreTapAt
         w.igPreTapDelay = igPreTapDelay
+        w.followSeenTicks = followSeenTicks
         w.blockedUntil = blockedUntil
         w.blockReason = blockReason
         w.emptyUntil = emptyUntil
@@ -431,6 +434,8 @@ class AutomationService : AccessibilityService() {
     private fun activeRoot(): AccessibilityNodeInfo? = if (winActive) windowRoot(curTargetPkg) else rootInActiveWindow
 
     private var nodeFollow: AccessibilityNodeInfo? = null
+    private var nodeMsgYs: List<Int> = emptyList()   // posisi tombol "Kirim pesan" menurut pohon aksesibilitas
+    private var followSeenTicks = 0                  // berapa kali berturut-turut tombol "Mengikuti" terlihat
 
     /** Klik tombol lewat aksesibilitas (tanpa koordinat), cocok untuk jendela melayang yang diperkecil. */
     private fun clickNode(n: AccessibilityNodeInfo): Boolean {
@@ -958,6 +963,7 @@ class AutomationService : AccessibilityService() {
         val followBtn = pick { it.norm in FOLLOW_WORDS }
         var followingRect: Rect? = following?.rect
         var followRect: Rect? = followBtn?.rect
+        var fromNodes = false
         if (followingRect == null && followRect == null &&
             (phase == Phase.IN_INSTAGRAM || phase == Phase.IG_CLICKED)
         ) {
@@ -965,6 +971,17 @@ class AutomationService : AccessibilityService() {
             val nodes = findButtonNodes(topLimit, bottomLimit)
             followRect = nodes.first
             followingRect = nodes.second
+            fromNodes = followRect != null || followingRect != null
+        }
+        if (platform == Platform.INSTAGRAM) {
+            // KEAMANAN: tulisan "Mengikuti" hanya dianggap tombol kalau SATU BARIS dengan tombol "Kirim pesan".
+            // Tanpa ini, tulisan "mengikuti" di baris statistik (postingan / pengikut / mengikuti) bisa terbaca
+            // sebagai "sudah follow" dan bot menekan Periksa padahal belum follow.
+            val rowYs = if (fromNodes) nodeMsgYs else anchorYs
+            val fr = followingRect
+            if (fr != null && rowYs.none { abs(it - fr.centerY()) < 70 }) followingRect = null
+            val fo = followRect
+            if (fo != null && rowYs.isNotEmpty() && rowYs.none { abs(it - fo.centerY()) < 70 }) followRect = null
         }
         if (platform == Platform.TIKTOK && followingRect == null && followRect == null &&
             (phase == Phase.IN_INSTAGRAM || phase == Phase.IG_CLICKED)
@@ -980,7 +997,7 @@ class AutomationService : AccessibilityService() {
             }
         }
         val followingOk = followingRect != null &&
-            (tapY < 0 || abs(followingRect.centerY() - tapY) < 150)
+            (tapY < 0 || abs(followingRect.centerY() - tapY) < maxOf(40, (h * 0.03f).toInt()))
 
         val hdrNow = profileHeader(lines, h, platform)
         val acc = acceptedProfileHdr
@@ -1003,6 +1020,8 @@ class AutomationService : AccessibilityService() {
             }
         }
 
+        if (followingRect == null) followSeenTicks = 0
+
         when (phase) {
             Phase.IN_INSTAGRAM -> {
                 if (!onTarget) {
@@ -1012,6 +1031,13 @@ class AutomationService : AccessibilityService() {
                         setStatus("Menunggu profil @${targetUser ?: "?"}…")
                     }
                 } else if (followingRect != null) {
+                    // KEAMANAN: harus terlihat 2 kali berturut-turut sebelum percaya "sudah mengikuti"
+                    followSeenTicks++
+                    if (followSeenTicks < 2) {
+                        setStatus("Memastikan sudah mengikuti…")
+                        return
+                    }
+                    followSeenTicks = 0
                     verifiedFollow = true
                     lastProfileHdr = hdrNow
                     returnToBrowser(now, "Sudah mengikuti")
@@ -1187,12 +1213,16 @@ class AutomationService : AccessibilityService() {
         val root = activeRoot() ?: return Pair(null, null)
         val follows = mutableListOf<Pair<Rect, AccessibilityNodeInfo>>()
         val followings = mutableListOf<Rect>()
+        val msgYs = mutableListOf<Int>()
         walkNodes(root) { n ->
             val label = (n.text?.toString() ?: n.contentDescription?.toString() ?: "").trim().lowercase()
             if (label.isNotEmpty() && label.length <= 14) {
                 val r = Rect()
                 n.getBoundsInScreen(r)
                 if (winActive) r.offset(-viewX, -viewY)
+                if (!r.isEmpty && n.isVisibleToUser &&
+                    (label == "kirim pesan" || label == "pesan" || label == "message" || label == "send message")
+                ) msgYs.add(r.centerY())
                 // Mode jendela: batas posisi tidak dipakai (koordinat jendela melayang bisa berbeda); yang paling atas dipilih
                 val inRange = winActive || (r.centerY() >= topLimit && r.centerY() < bottomLimit)
                 if (!r.isEmpty && n.isVisibleToUser && inRange) {
@@ -1206,6 +1236,7 @@ class AutomationService : AccessibilityService() {
                 }
             }
         }
+        nodeMsgYs = msgYs
         val best = follows.minByOrNull { it.first.top }
         nodeFollow = best?.second
         return Pair(best?.first, followings.minByOrNull { it.top })
