@@ -416,6 +416,34 @@ class AutomationService : AccessibilityService() {
         }
     }
 
+    /** Pohon aksesibilitas milik jendela dengan paket tertentu (bukan hanya jendela yang sedang fokus). */
+    private fun windowRoot(pkg: String): AccessibilityNodeInfo? {
+        val ws = try { windows } catch (e: Exception) { null }
+        if (ws.isNullOrEmpty()) return null
+        for (w in ws) {
+            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val root = try { w.root } catch (e: Exception) { null } ?: continue
+            if (root.packageName?.toString() == pkg) return root
+        }
+        return null
+    }
+
+    private fun activeRoot(): AccessibilityNodeInfo? = if (winActive) windowRoot(curTargetPkg) else rootInActiveWindow
+
+    private var nodeFollow: AccessibilityNodeInfo? = null
+
+    /** Klik tombol lewat aksesibilitas (tanpa koordinat), cocok untuk jendela melayang yang diperkecil. */
+    private fun clickNode(n: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = n
+        var depth = 0
+        while (cur != null && depth < 4) {
+            if (cur.isClickable && cur.isEnabled) return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            cur = cur.parent
+            depth++
+        }
+        return false
+    }
+
     /** Baca nama akun dari teks link "instagram.com/akun" di jendela browser lewat pohon aksesibilitas (teks asli, tanpa OCR). */
     private fun exactLinkUser(pkg: String): String? {
         val ws = try { windows } catch (e: Exception) { null }
@@ -925,6 +953,7 @@ class AutomationService : AccessibilityService() {
                 .minByOrNull { it.rect.centerY() }
         }
 
+        nodeFollow = null
         val following = pick { isFollowingWord(it.norm, platform) }
         val followBtn = pick { it.norm in FOLLOW_WORDS }
         var followingRect: Rect? = following?.rect
@@ -999,7 +1028,12 @@ class AutomationService : AccessibilityService() {
                         }
                         igPreTapAt = 0L
                     }
-                    tap(followRect)
+                    val nf = nodeFollow
+                    if (winActive && nf != null && clickNode(nf)) {
+                        // tombol ditekan lewat aksesibilitas (OCR tidak membaca tulisannya)
+                    } else {
+                        tap(followRect)
+                    }
                     tapY = followRect.centerY()
                     phase = Phase.IG_CLICKED
                     phaseSince = now
@@ -1136,8 +1170,7 @@ class AutomationService : AccessibilityService() {
     }
 
     private fun nodesContainTarget(t: String): Boolean {
-        if (winActive) return false
-        val root = rootInActiveWindow ?: return false
+        val root = activeRoot() ?: return false
         var found = false
         walkNodes(root) { n ->
             if (!found) {
@@ -1151,18 +1184,20 @@ class AutomationService : AccessibilityService() {
 
     /** Cari tombol Ikuti / Mengikuti lewat pohon aksesibilitas, di area profil. Pair(tombolIkuti, tombolMengikuti). */
     private fun findButtonNodes(topLimit: Int, bottomLimit: Int): Pair<Rect?, Rect?> {
-        if (winActive) return Pair(null, null)
-        val root = rootInActiveWindow ?: return Pair(null, null)
-        val follows = mutableListOf<Rect>()
+        val root = activeRoot() ?: return Pair(null, null)
+        val follows = mutableListOf<Pair<Rect, AccessibilityNodeInfo>>()
         val followings = mutableListOf<Rect>()
         walkNodes(root) { n ->
             val label = (n.text?.toString() ?: n.contentDescription?.toString() ?: "").trim().lowercase()
             if (label.isNotEmpty() && label.length <= 14) {
                 val r = Rect()
                 n.getBoundsInScreen(r)
-                if (!r.isEmpty && n.isVisibleToUser && r.centerY() >= topLimit && r.centerY() < bottomLimit) {
+                if (winActive) r.offset(-viewX, -viewY)
+                // Mode jendela: batas posisi tidak dipakai (koordinat jendela melayang bisa berbeda); yang paling atas dipilih
+                val inRange = winActive || (r.centerY() >= topLimit && r.centerY() < bottomLimit)
+                if (!r.isEmpty && n.isVisibleToUser && inRange) {
                     if (label in FOLLOW_WORDS || label == "ikuti balik" || label == "follow back") {
-                        follows.add(r)
+                        follows.add(Pair(r, n))
                     } else if (label.startsWith("mengikuti") || label.startsWith("following") ||
                         label == "diminta" || label == "requested"
                     ) {
@@ -1171,7 +1206,9 @@ class AutomationService : AccessibilityService() {
                 }
             }
         }
-        return Pair(follows.minByOrNull { it.top }, followings.minByOrNull { it.top })
+        val best = follows.minByOrNull { it.first.top }
+        nodeFollow = best?.second
+        return Pair(best?.first, followings.minByOrNull { it.top })
     }
 
     /** Ambil @username target dari jendela tugas PR.SOCIAL. */
