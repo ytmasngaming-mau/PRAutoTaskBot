@@ -286,7 +286,8 @@ class AutomationService : AccessibilityService() {
     private var viewWidth = 0
     private var viewHeight = 0
     private var currentIgPkg = "com.instagram.android"
-    private var knownRects: List<Pair<String, Rect>> = emptyList()   // semua jendela pasangan yang terlihat (paket, batas)
+    private var knownRects: List<Triple<String, Rect, Int>> = emptyList()   // semua jendela pasangan yang terlihat (paket, batas, lapisan)
+    private var curTargetLayer = 0
 
     private var curTag = ""
     private var curTargetPkg = ""
@@ -302,15 +303,19 @@ class AutomationService : AccessibilityService() {
         val sw = resources.displayMetrics.widthPixels
         val sh = resources.displayMetrics.heightPixels
         val found = mutableMapOf<String, Rect>()
+        val layers = mutableMapOf<String, Int>()
         for (w in ws) {
             if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
             val pkg = try { w.root?.packageName?.toString() } catch (e: Exception) { null } ?: continue
             val r = Rect()
             w.getBoundsInScreen(r)
             if (r.width() >= sw * 0.9 && r.height() >= sh * 0.9) continue   // layar penuh = bukan jendela melayang
-            if (!found.containsKey(pkg)) found[pkg] = r
+            if (!found.containsKey(pkg)) {
+                found[pkg] = r
+                layers[pkg] = w.layer
+            }
         }
-        knownRects = found.entries.map { it.key to it.value }
+        knownRects = found.entries.map { Triple(it.key, it.value, layers[it.key] ?: 0) }
         val out = ArrayList<Triple<WinPair, Rect, Rect>>()
         for (p in winPairs) {
             val b = found[p.browser]
@@ -364,6 +369,7 @@ class AutomationService : AccessibilityService() {
             }
             val igPhase = phase == Phase.IN_INSTAGRAM || phase == Phase.IG_CLICKED
             curTargetPkg = if (igPhase) pair.ig else pair.browser
+            curTargetLayer = knownRects.firstOrNull { it.first == curTargetPkg }?.third ?: 0
             val area = cropTo(bmp, if (igPhase) iRect else bRect)
             if (area == null) {
                 bmp.recycle()
@@ -379,7 +385,7 @@ class AutomationService : AccessibilityService() {
             val ov = Rect(overlayRect()).apply { offset(-viewX, -viewY) }
             // Buang tulisan yang sebenarnya milik jendela lain di atasnya (misalnya jendela melayang menutupi layar terbelah)
             val targetPkg = if (igPhase) pair.ig else pair.browser
-            val maskRects = knownRects.filter { it.first != targetPkg }.map { it.second }
+            val maskRects = knownRects.filter { it.first != targetPkg && it.third > curTargetLayer }.map { it.second }
             val lines = all.filter { l ->
                 val cx = l.rect.centerX()
                 val cy = l.rect.centerY()
@@ -1917,6 +1923,7 @@ class AutomationService : AccessibilityService() {
             Regex("sabonner sur tiktok\\S*") to "ikuti di tiktok",
             Regex("berlangganan di tiktok\\S*") to "ikuti di tiktok",
             Regex("^commencer") to "mulai",
+            Regex("^periksa fo\\S*.*") to "periksa follow saya",   // sebagian tulisan tertutup jendela lain
             Regex("verifier mon abonnement|periksa langganan saya") to "periksa follow saya",
             Regex("confirme ton abonnement|konfirmasikan langganan anda|konfirmasi langganan anda") to "konfirmasi follow anda",
             Regex("ouvre le profil et abonne.?toi|buka profil dan berlangganan") to "buka profil dan ikuti",
@@ -2025,7 +2032,7 @@ class AutomationService : AccessibilityService() {
         val py = r.exactCenterY() + offY
         if (winActive) {
             // Titik ketuk tertutup jendela lain (misalnya jendela melayang)? Geser ke bagian tombol yang tidak tertutup.
-            val others = knownRects.filter { it.first != curTargetPkg }.map { it.second }
+            val others = knownRects.filter { it.first != curTargetPkg && it.third > curTargetLayer }.map { it.second }
             if (others.any { it.contains(px.toInt(), py.toInt()) }) {
                 for (f in listOf(0.25f, 0.15f, 0.35f, 0.75f, 0.85f)) {
                     val cx = r.left + r.width() * f + offX
