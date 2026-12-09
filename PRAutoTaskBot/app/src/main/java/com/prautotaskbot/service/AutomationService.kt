@@ -973,15 +973,18 @@ class AutomationService : AccessibilityService() {
             followingRect = nodes.second
             fromNodes = followRect != null || followingRect != null
         }
-        if (platform == Platform.INSTAGRAM) {
-            // KEAMANAN: tulisan "Mengikuti" hanya dianggap tombol kalau SATU BARIS dengan tombol "Kirim pesan".
-            // Tanpa ini, tulisan "mengikuti" di baris statistik (postingan / pengikut / mengikuti) bisa terbaca
-            // sebagai "sudah follow" dan bot menekan Periksa padahal belum follow.
-            val rowYs = if (fromNodes) nodeMsgYs else anchorYs
+        if (platform == Platform.INSTAGRAM && !fromNodes) {
+            // KEAMANAN: tulisan "Mengikuti"/"Diminta" hanya dipercaya kalau
+            //  (a) satu baris dengan tombol "Kirim pesan", atau
+            //  (b) baris statistik (postingan/pengikut) terlihat jelas di atasnya DAN barisnya pendek (tombol satu bar penuh).
+            // Kalau baris statistik tertutup, tulisan "mengikuti" di statistik bisa tertukar dengan tombol, jadi ditolak.
             val fr = followingRect
-            if (fr != null && rowYs.none { abs(it - fr.centerY()) < 70 }) followingRect = null
-            val fo = followRect
-            if (fo != null && rowYs.isNotEmpty() && rowYs.none { abs(it - fo.centerY()) < 70 }) followRect = null
+            if (fr != null) {
+                val candLine = zoneLines.firstOrNull { it.rect.contains(fr.centerX(), fr.centerY()) }
+                val short = candLine != null && candLine.words.size <= 3
+                val aligned = anchorYs.any { abs(it - fr.centerY()) < 70 }
+                if (!(aligned || (statFound && short))) followingRect = null
+            }
         }
         if (platform == Platform.TIKTOK && followingRect == null && followRect == null &&
             (phase == Phase.IN_INSTAGRAM || phase == Phase.IG_CLICKED)
@@ -1211,9 +1214,30 @@ class AutomationService : AccessibilityService() {
     /** Cari tombol Ikuti / Mengikuti lewat pohon aksesibilitas, di area profil. Pair(tombolIkuti, tombolMengikuti). */
     private fun findButtonNodes(topLimit: Int, bottomLimit: Int): Pair<Rect?, Rect?> {
         val root = activeRoot() ?: return Pair(null, null)
+        val rootBounds = Rect()
+        root.getBoundsInScreen(rootBounds)
+        val rootW = maxOf(1, rootBounds.width())
         val follows = mutableListOf<Pair<Rect, AccessibilityNodeInfo>>()
-        val followings = mutableListOf<Rect>()
+        val followings = mutableListOf<Pair<Rect, Boolean>>()   // (posisi, tombolnya lebar?)
         val msgYs = mutableListOf<Int>()
+
+        // Lebar tombol = lebar elemen yang bisa diklik terdekat. Tombol "Mengikuti"/"Diminta" satu bar lebarnya
+        // > setengah jendela, sedangkan tulisan "mengikuti" di baris statistik sempit.
+        fun isWide(n: AccessibilityNodeInfo): Boolean {
+            var c: AccessibilityNodeInfo? = n
+            var d = 0
+            while (c != null && d < 4) {
+                if (c.isClickable) {
+                    val b = Rect()
+                    c.getBoundsInScreen(b)
+                    return b.width() >= rootW * 0.5
+                }
+                c = c.parent
+                d++
+            }
+            return false
+        }
+
         walkNodes(root) { n ->
             val label = (n.text?.toString() ?: n.contentDescription?.toString() ?: "").trim().lowercase()
             if (label.isNotEmpty() && label.length <= 14) {
@@ -1231,7 +1255,7 @@ class AutomationService : AccessibilityService() {
                     } else if (label.startsWith("mengikuti") || label.startsWith("following") ||
                         label == "diminta" || label == "requested"
                     ) {
-                        followings.add(r)
+                        followings.add(Pair(r, isWide(n)))
                     }
                 }
             }
@@ -1239,7 +1263,9 @@ class AutomationService : AccessibilityService() {
         nodeMsgYs = msgYs
         val best = follows.minByOrNull { it.first.top }
         nodeFollow = best?.second
-        return Pair(best?.first, followings.minByOrNull { it.top })
+        // KEAMANAN: "Mengikuti"/"Diminta" hanya dipercaya kalau satu baris dengan "Kirim pesan" ATAU tombolnya lebar
+        val okFollowings = followings.filter { (r, wide) -> wide || msgYs.any { abs(it - r.centerY()) < 70 } }
+        return Pair(best?.first, okFollowings.minByOrNull { it.first.top }?.first)
     }
 
     /** Ambil @username target dari jendela tugas PR.SOCIAL. */
