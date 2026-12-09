@@ -171,6 +171,13 @@ class AutomationService : AccessibilityService() {
         var igPreTapAt: Long = 0L
         var igPreTapDelay: Long = 0L
         var followSeenTicks: Int = 0
+        var walletDue: Boolean = false
+        var walletStep: Int = 0
+        var walletStepAt: Long = 0L
+        var walletStartAt: Long = 0L
+        var walletCheckNext: Int = 100
+        var filterTaps: Int = 0
+        var lastFilterTapAt: Long = 0L
         var blockedUntil: MutableMap<Platform, Long> = mutableMapOf()
         var blockReason: MutableMap<Platform, String> = mutableMapOf()
         var emptyUntil: MutableMap<Platform, Long> = mutableMapOf()
@@ -218,6 +225,13 @@ class AutomationService : AccessibilityService() {
         igPreTapAt = w.igPreTapAt
         igPreTapDelay = w.igPreTapDelay
         followSeenTicks = w.followSeenTicks
+        walletDue = w.walletDue
+        walletStep = w.walletStep
+        walletStepAt = w.walletStepAt
+        walletStartAt = w.walletStartAt
+        walletCheckNext = w.walletCheckNext
+        filterTaps = w.filterTaps
+        lastFilterTapAt = w.lastFilterTapAt
         blockedUntil = w.blockedUntil
         blockReason = w.blockReason
         emptyUntil = w.emptyUntil
@@ -266,6 +280,13 @@ class AutomationService : AccessibilityService() {
         w.igPreTapAt = igPreTapAt
         w.igPreTapDelay = igPreTapDelay
         w.followSeenTicks = followSeenTicks
+        w.walletDue = walletDue
+        w.walletStep = walletStep
+        w.walletStepAt = walletStepAt
+        w.walletStartAt = walletStartAt
+        w.walletCheckNext = walletCheckNext
+        w.filterTaps = filterTaps
+        w.lastFilterTapAt = lastFilterTapAt
         w.blockedUntil = blockedUntil
         w.blockReason = blockReason
         w.emptyUntil = emptyUntil
@@ -436,6 +457,13 @@ class AutomationService : AccessibilityService() {
     private var nodeFollow: AccessibilityNodeInfo? = null
     private var nodeMsgYs: List<Int> = emptyList()   // posisi tombol "Kirim pesan" menurut pohon aksesibilitas
     private var followSeenTicks = 0                  // berapa kali berturut-turut tombol "Mengikuti" terlihat
+    private var walletDue = false
+    private var walletStep = 0
+    private var walletStepAt = 0L
+    private var walletStartAt = 0L
+    private var walletCheckNext = 100
+    private var filterTaps = 0
+    private var lastFilterTapAt = 0L
 
     /** Klik tombol lewat aksesibilitas (tanpa koordinat), cocok untuk jendela melayang yang diperkecil. */
     private fun clickNode(n: AccessibilityNodeInfo): Boolean {
@@ -483,6 +511,219 @@ class AutomationService : AccessibilityService() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(i)
         } catch (_: Exception) {
+        }
+    }
+
+    // ---------------------------------------------------------------- Filter "Jenis" = Follow, dan tarik saldo otomatis
+
+    /** Pilih jenis tugas "Follow" di daftar tugas (supaya daftar hanya berisi tugas follow dan tidak terpotong). */
+    private fun ensureFollowFilter(lines: List<OcrLine>, now: Long): Boolean {
+        if (filterTaps >= 4 || now - lastFilterTapAt < 2500) return false
+        // Jendela pilihan "Jenis tugas" terbuka -> pilih "Follow"
+        if (lines.any { it.norm == "jenis tugas" }) {
+            val opt = lines.firstOrNull { it.norm == "follow" } ?: return false
+            tap(opt.rect)
+            filterTaps++
+            lastFilterTapAt = now
+            setStatus("Memilih jenis tugas: Follow")
+            return true
+        }
+        val label = lines.firstOrNull { it.norm == "jenis" } ?: return false
+        val value = lines.filter { l ->
+            l !== label && l.rect.centerY() > label.rect.centerY() &&
+                l.rect.centerY() - label.rect.centerY() < 120 &&
+                abs(l.rect.centerX() - label.rect.centerX()) < 200
+        }.minByOrNull { it.rect.centerY() } ?: return false
+        if (value.norm == "follow") return false   // sudah difilter
+        if (value.norm == "semua" || value.norm == "semua jenis") {
+            tap(value.rect)
+            filterTaps++
+            lastFilterTapAt = now
+            setStatus("Membuka pilihan jenis tugas")
+            return true
+        }
+        return false
+    }
+
+    /** Klik tombol "Ikuti" paling bawah lewat aksesibilitas (untuk jendela "Tinjau akun"). */
+    private fun clickLowestIkutiNode(): Boolean {
+        val root = activeRoot() ?: return false
+        var best: AccessibilityNodeInfo? = null
+        var bestTop = Int.MIN_VALUE
+        walkNodes(root) { n ->
+            val label = (n.text?.toString() ?: n.contentDescription?.toString() ?: "").trim().lowercase()
+            if (label == "ikuti" && n.isVisibleToUser) {
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                if (r.top > bestTop) {
+                    bestTop = r.top
+                    best = n
+                }
+            }
+        }
+        val b = best ?: return false
+        return clickNode(b)
+    }
+
+    private fun parseUsd(text: String): Double? {
+        val m = Regex("(\\d+)[.,](\\d{2,4})").find(text.replace(" ", "")) ?: return null
+        return (m.groupValues[1] + "." + m.groupValues[2]).toDoubleOrNull()
+    }
+
+    /** Baca saldo di halaman Dompet (angka besar di bawah tulisan SALDO). */
+    private fun readBalance(lines: List<OcrLine>): Double? {
+        val h = viewH()
+        val label = lines.firstOrNull { it.norm == "saldo" }
+        val cands = lines.filter { l ->
+            val t = l.norm
+            Regex("\\d+[.,]\\d{2,4}").containsMatchIn(l.text) &&
+                !t.contains("hari ini") && !t.contains("mulai") && !t.contains("biaya") && !t.contains("usdt") &&
+                (if (label != null) {
+                    l.rect.centerY() > label.rect.centerY() && l.rect.centerY() < label.rect.centerY() + h * 0.16f
+                } else {
+                    l.rect.centerY() < h * 0.45f
+                })
+        }
+        val best = cands.maxByOrNull { it.rect.height() } ?: return null
+        return parseUsd(best.text)
+    }
+
+    private fun walletFinish(now: Long, withdrawn: Boolean, msg: String) {
+        walletStep = 0
+        walletDue = false
+        if (withdrawn) walletCheckNext = igDone + WALLET_EVERY   // 100 misi lagi (per layar) sebelum cek berikutnya
+        doRefresh(now, msg)   // kembali ke daftar tugas
+    }
+
+    /**
+     * Cek dompet saat jeda setelah 100 misi: kalau saldo >= $0,20 -> Tarik saldo -> Lanjutkan -> Konfirmasi penarikan,
+     * lalu kembali ke daftar tugas. Kalau saldo belum cukup, langsung kembali kerja dan dicek lagi di jeda berikutnya.
+     * Mengembalikan true kalau tick ini dipakai untuk urusan dompet.
+     */
+    private fun handleWallet(lines: List<OcrLine>, now: Long): Boolean {
+        if (walletStep == 0) {
+            if (!walletDue || phase != Phase.LIST) return false
+            val busy = lines.any {
+                it.norm.contains("tugas berikutnya") || it.norm.contains("periksa follow saya") ||
+                    it.norm.contains("batalkan tugas") || it.norm.startsWith("mulai")
+            }
+            if (busy) return false
+            walletStep = 1
+            walletStepAt = now
+            walletStartAt = now
+        }
+        if (now - walletStartAt > 150_000L) {
+            walletFinish(now, false, "Cek dompet terlalu lama, lanjut kerja")
+            return true
+        }
+        val h = viewH()
+        val onWallet = lines.any { it.norm == "tarik saldo" } ||
+            (lines.any { it.norm == "saldo" } && lines.any { it.norm.contains("riwayat") })
+        when (walletStep) {
+            1 -> {
+                if (onWallet) {
+                    walletStep = 2
+                    walletStepAt = now
+                    return true
+                }
+                val nav = lines.filter { it.norm == "dompet" && it.rect.centerY() > h * 0.80f }
+                    .maxByOrNull { it.rect.centerY() }
+                if (nav != null) {
+                    tap(nav.rect)
+                    setStatus("Membuka Dompet…")
+                    walletStep = 2
+                    walletStepAt = now + 1000
+                } else if (now - walletStepAt > 12_000L) {
+                    walletFinish(now, false, "Menu Dompet tidak ketemu")
+                } else {
+                    setStatus("Mencari menu Dompet…")
+                }
+                return true
+            }
+            2 -> {
+                if (now < walletStepAt + 1500) {
+                    setStatus("Memuat Dompet…")
+                    return true
+                }
+                if (!onWallet) {
+                    if (now - walletStepAt > 15_000L) walletFinish(now, false, "Halaman Dompet tidak terbuka")
+                    else setStatus("Menunggu halaman Dompet…")
+                    return true
+                }
+                val bal = readBalance(lines)
+                if (bal == null) {
+                    if (now - walletStepAt > 15_000L) walletFinish(now, false, "Saldo tidak terbaca")
+                    else setStatus("Membaca saldo…")
+                    return true
+                }
+                if (bal >= WITHDRAW_MIN) {
+                    setStatus("Saldo \$$bal, menarik saldo…")
+                    walletStep = 3
+                    walletStepAt = now
+                } else {
+                    walletFinish(now, false, "Saldo \$$bal belum cukup \$0.20, lanjut kerja")
+                }
+                return true
+            }
+            3 -> {
+                if (lines.any { it.norm == "lanjutkan" }) {
+                    walletStep = 4
+                    walletStepAt = now
+                    return true
+                }
+                val btn = lines.filter { it.norm == "tarik saldo" }.minByOrNull { it.rect.centerY() }
+                if (btn != null && now - walletStepAt > 1200) {
+                    tap(btn.rect)
+                    setStatus("Menekan Tarik saldo")
+                    walletStepAt = now
+                } else if (now - walletStepAt > 15_000L) {
+                    walletFinish(now, false, "Tombol Tarik saldo tidak ketemu")
+                }
+                return true
+            }
+            4 -> {
+                val go = lines.firstOrNull { it.norm == "lanjutkan" }
+                if (go != null && now - walletStepAt > 800) {
+                    tap(go.rect)
+                    setStatus("Menekan Lanjutkan")
+                    walletStep = 5
+                    walletStepAt = now
+                } else if (now - walletStepAt > 15_000L) {
+                    walletFinish(now, false, "Tombol Lanjutkan tidak ketemu")
+                }
+                return true
+            }
+            5 -> {
+                val ok = lines.firstOrNull { it.norm.contains("konfirmasi penarikan") }
+                if (ok != null && now - walletStepAt > 1200) {
+                    val jumlah = lines.firstOrNull { it.norm.startsWith("jumlah") }
+                    var amt: Double? = null
+                    if (jumlah != null) {
+                        val row = lines.filter { abs(it.rect.centerY() - jumlah.rect.centerY()) < 25 }.joinToString(" ") { it.text }
+                        amt = parseUsd(row)
+                    }
+                    if (amt != null && amt < 0.10) {
+                        walletFinish(now, false, "Jumlah penarikan terlalu kecil, dibatalkan")
+                    } else {
+                        tap(ok.rect)
+                        setStatus("Penarikan dikonfirmasi")
+                        walletStep = 6
+                        walletStepAt = now
+                    }
+                } else if (now - walletStepAt > 15_000L) {
+                    walletFinish(now, false, "Tombol Konfirmasi penarikan tidak ketemu")
+                }
+                return true
+            }
+            else -> {
+                // 6: tunggu beberapa detik setelah konfirmasi, lalu kembali ke daftar tugas
+                if (now - walletStepAt < 5000L) {
+                    setStatus("Penarikan dikonfirmasi, menunggu sebentar…")
+                } else {
+                    walletFinish(now, true, "Penarikan selesai")
+                }
+                return true
+            }
         }
     }
 
@@ -682,6 +923,10 @@ class AutomationService : AccessibilityService() {
             stallSince = 0L
             workers.clear()
             winRound = -1
+            walletDue = false
+            walletStep = 0
+            walletCheckNext = WALLET_EVERY
+            filterTaps = 0
             setStatus("Bot jalan. Buka halaman Tugas.")
         } else {
             setStatus("Bot dimatikan.")
@@ -879,6 +1124,24 @@ class AutomationService : AccessibilityService() {
 
     /** Layar aplikasi Instagram / TikTok: buka profil target, tekan Ikuti, lalu kembali ke web. */
     private fun handleSocialApp(lines: List<OcrLine>, now: Long, platform: Platform) {
+        // Instagram kadang memunculkan jendela "Tinjau akun ini sebelum mengikuti" yang menutupi profil.
+        // Tombol Ikuti DI DALAM jendela itu yang harus ditekan (yang paling bawah), bukan "Batal".
+        if (platform == Platform.INSTAGRAM && lines.any { it.norm.contains("tinjau akun ini") }) {
+            val btn = lines.filter { it.norm == "ikuti" }.maxByOrNull { it.rect.centerY() }
+            if (btn != null) {
+                tap(btn.rect)
+                setStatus("Jendela 'Tinjau akun': menekan Ikuti")
+            } else if (clickLowestIkutiNode()) {
+                setStatus("Jendela 'Tinjau akun': menekan Ikuti (aksesibilitas)")
+            } else {
+                setStatus("Jendela 'Tinjau akun' terbuka, tombol Ikuti belum terbaca…")
+                return
+            }
+            phase = Phase.IG_CLICKED
+            phaseSince = now
+            tapY = -1
+            return
+        }
         val restricted = lines.any {
             it.norm.contains("coba lagi nanti") || it.norm.contains("try again later") ||
                 it.norm.contains("tindakan diblokir") || it.norm.contains("action blocked") ||
@@ -1315,6 +1578,7 @@ class AutomationService : AccessibilityService() {
 
     private fun handlePr(lines: List<OcrLine>, now: Long) {
         if (turboSite && turboUrl == null) learnTurboUrl()
+        if (!turboSite && handleWallet(lines, now)) return
         val check = lines.firstOrNull { it.norm.contains("periksa follow saya") }
         val reviewed = lines.any { it.norm.contains("ditinjau") }
         val startBtn = lines.firstOrNull {
@@ -1470,6 +1734,7 @@ class AutomationService : AccessibilityService() {
                     return
                 }
                 // 4. Klik logo platform dulu (setelah refresh halaman kembali ke "Semua")
+                if (!turboSite && ensureFollowFilter(lines, now)) return
                 if (!turboSite && selectPlatformTab(lines, now, want)) return
                 // 5. Baru ambil tugas baru
                 listStep(lines, now, want)
@@ -1638,6 +1903,8 @@ class AutomationService : AccessibilityService() {
             blockReason[Platform.INSTAGRAM] = if (longBreak) "istirahat tiap 30 misi" else "istirahat tiap 10 misi"
             staleList.add(Platform.INSTAGRAM)
             setStatus("☕ $igDone misi Instagram selesai. Instagram istirahat ${fmtDur(ms)}…")
+            // Sudah 100 misi (per layar)? Selama jeda ini cek dompet; kalau saldo belum cukup, dicek lagi di jeda berikutnya
+            if (igDone >= walletCheckNext) walletDue = true
         } else {
             setStatus("✅ Tugas selesai. Jeda sebelum tugas berikutnya.")
         }
@@ -2098,6 +2365,7 @@ class AutomationService : AccessibilityService() {
     }
 
     private fun refreshPage() {
+        filterTaps = 0   // halaman dimuat ulang: filter "Jenis" kembali ke "Semua", pilih "Follow" lagi
         val pkg = browserPkg ?: return
         var url = TASKS_URL
         if (turboSite) {
@@ -2160,6 +2428,8 @@ class AutomationService : AccessibilityService() {
             "com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go"
         )
         // Ubah ke true kalau suatu saat mau mengerjakan tugas TikTok lagi
+        private const val WALLET_EVERY = 100          // cek dompet setelah tiap 100 misi (per layar)
+        private const val WITHDRAW_MIN = 0.20         // tarik saldo kalau sudah minimal $0,20
         private const val TIKTOK_ENABLED = false
         private val PRIORITY =
             if (TIKTOK_ENABLED) listOf(Platform.TIKTOK, Platform.INSTAGRAM) else listOf(Platform.INSTAGRAM)
