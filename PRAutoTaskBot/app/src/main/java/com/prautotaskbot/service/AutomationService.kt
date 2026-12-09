@@ -424,7 +424,9 @@ class AutomationService : AccessibilityService() {
                         it.norm.contains("periksa follow saya") || it.norm.contains("buka profil dan ikuti") ||
                         it.norm.contains("tugas saya") || it.norm.contains("jeda untuk menjaga") ||
                         it.norm.contains("tugas sedang dikerjakan") || it.norm.contains("batalkan tugas") ||
-                        it.norm.contains("buka postingan") || it.norm.contains("pilih tempat bekerja")
+                        it.norm.contains("buka postingan") || it.norm.contains("pilih tempat bekerja") ||
+                        // Sheet filter "Jenis tugas" (Semua jenis / Follow / Komentar...) menutupi daftar: tetap halaman Tugas
+                        it.norm == "jenis tugas" || Regex("^\\d+ tugas").containsMatchIn(it.norm)
                 }
                 if (looksPr) {
                     handlePr(pageLines, now)
@@ -521,7 +523,7 @@ class AutomationService : AccessibilityService() {
         if (filterTaps >= 4 || now - lastFilterTapAt < 2500) return false
         // Jendela pilihan "Jenis tugas" terbuka -> pilih "Follow"
         if (lines.any { it.norm == "jenis tugas" }) {
-            val opt = lines.firstOrNull { it.norm == "follow" } ?: return false
+            val opt = lines.firstOrNull { it.norm == "follow" || it.norm.startsWith("follow ") } ?: return false
             tap(opt.rect)
             filterTaps++
             lastFilterTapAt = now
@@ -1824,11 +1826,23 @@ class AutomationService : AccessibilityService() {
     private fun listStep(lines: List<OcrLine>, now: Long, platform: Platform) {
         if (!canStartNew(now)) return
         val h = viewH()
-        val row = lines
+        val strictRow = lines
             .filter {
                 it.norm.contains(platform.rowKey) && !it.norm.contains("suka") &&
                     !it.norm.contains("dimulai") && !it.norm.contains("dikerjakan") &&
                     it.rect.centerY() > h * 0.18 && it.rect.centerY() < h * 0.85
+            }
+            .minByOrNull { it.rect.top }
+        // Cadangan (hanya dipakai kalau cara di atas tidak menemukan apa pun): di jendela kecil / layar B,
+        // tulisan "Ikuti di Instagram" bisa terbaca OCR dengan huruf tertukar (mis. "lkuti di lnstagram")
+        // atau posisinya di luar batas 18%-85% tinggi jendela, sehingga tugas dianggap tidak ada.
+        val row = strictRow ?: lines
+            .filter {
+                val n = ocrNorm(it.norm)
+                (n.contains(ocrNorm(platform.rowKey)) || n.contains(ocrNorm("di ${platform.label}"))) &&
+                    !it.norm.contains("suka") &&
+                    !it.norm.contains("dimulai") && !it.norm.contains("dikerjakan") &&
+                    it.rect.centerY() > h * 0.12 && it.rect.centerY() < h * 0.97
             }
             .minByOrNull { it.rect.top }
         if (row == null) {
@@ -1895,7 +1909,7 @@ class AutomationService : AccessibilityService() {
         nextAllowedAt = now + Random.nextLong(3000, 5000)
         if (donePlatform == Platform.INSTAGRAM && ++igDone % TASKS_PER_BREAK == 0) {
             // Khusus Instagram: tiap 10 misi selesai, Instagram istirahat 3-5 menit (TikTok tidak ikut jeda)
-            // Tiap kelipatan 30 misi Instagram: istirahat panjang 5-7 menit
+            // Tiap kelipatan 30 misi Instagram: istirahat panjang 5-10 menit
             val longBreak = igDone % LONG_BREAK_EVERY == 0
             val ms = if (longBreak) Random.nextLong(LONG_BREAK_MIN_MS, LONG_BREAK_MAX_MS)
             else Random.nextLong(BREAK_MIN_MS, BREAK_MAX_MS)
@@ -2438,7 +2452,7 @@ class AutomationService : AccessibilityService() {
         private const val BREAK_MAX_MS = 300_000L            // 5 menit
         private const val LONG_BREAK_EVERY = 30              // tiap 30 misi Instagram -> istirahat panjang
         private const val LONG_BREAK_MIN_MS = 300_000L       // 5 menit
-        private const val LONG_BREAK_MAX_MS = 420_000L       // 7 menit
+        private const val LONG_BREAK_MAX_MS = 600_000L       // 10 menit
         private const val EXTRA_PAUSE_MIN_MS = 300_000L      // tambahan setelah jeda situs selesai: 5 menit
         private const val EXTRA_PAUSE_MAX_MS = 900_000L      // ... sampai 15 menit
         private const val MAX_SITE_PAUSE_MS = 7_200_000L     // batas atas jeda situs yang dibaca dari layar: 2 jam
