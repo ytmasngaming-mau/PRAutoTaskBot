@@ -76,6 +76,11 @@ class AutomationService : AccessibilityService() {
     private val uiHandler = Handler(Looper.getMainLooper())
     private var toggleView: TextView? = null
     private var statusView: TextView? = null
+    private var pocketView: TextView? = null
+    private var shieldView: View? = null
+    private var shieldParams: WindowManager.LayoutParams? = null
+    private var pocketMode = false
+    private val shieldRestore = Runnable { setShieldTouchable(pocketMode) }
 
     private var enabled = false
     private var phase = Phase.LIST
@@ -419,7 +424,7 @@ class AutomationService : AccessibilityService() {
                 handleSocialApp(lines, now, Platform.INSTAGRAM)
             } else {
                 val pageLines = canonLines(lines)
-                val looksPr = pageLines.any {
+                val looksPr = walletStep != 0 || pageLines.any {
                     it.norm.contains("ikuti di instagram") || it.norm.contains("ikuti di tiktok") ||
                         it.norm.contains("periksa follow saya") || it.norm.contains("buka profil dan ikuti") ||
                         it.norm.contains("tugas saya") || it.norm.contains("jeda untuk menjaga") ||
@@ -785,6 +790,10 @@ class AutomationService : AccessibilityService() {
             try { windowManager?.removeView(it) } catch (_: Exception) {}
         }
         overlay = null
+        shieldView?.let {
+            try { windowManager?.removeView(it) } catch (_: Exception) {}
+        }
+        shieldView = null
     }
 
     // ---------------------------------------------------------------- UI
@@ -802,12 +811,19 @@ class AutomationService : AccessibilityService() {
             setPadding(16, 8, 16, 8)
             maxWidth = 520
         }
+        val pocket = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setPadding(28, 10, 28, 10)
+        }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(toggle)
+            addView(pocket)
             addView(status)
         }
         toggleView = toggle
+        pocketView = pocket
         statusView = status
         overlay = box
 
@@ -824,14 +840,128 @@ class AutomationService : AccessibilityService() {
             y = 120
         }
         overlayParams = params
-        attachDrag(toggle, params) { toggleEnabled() }   // ketuk = ON/OFF, geser = pindahkan bubble
+        attachDrag(toggle, params) {   // ketuk = ON/OFF, geser = pindahkan bubble
+            if (pocketMode) setStatus("🔒 Mode saku ON: tahan tombol SAKU 2 detik untuk membuka kunci") else toggleEnabled()
+        }
+        attachPocketTouch(pocket)
         attachDrag(status, params, null)                 // teks status juga bisa dipakai menggeser
+        addShield()   // lapisan anti sentuh dipasang SEBELUM bubble supaya bubble tetap di atasnya
         try {
             windowManager?.addView(box, params)
         } catch (e: Exception) {
             Toast.makeText(this, "Gagal tampilkan tombol: ${e.message}", Toast.LENGTH_LONG).show()
         }
         refreshUi()
+    }
+
+    // ---------------------------------------------------------------- Mode Saku (kunci sentuhan)
+
+    /** Lapisan transparan satu layar penuh yang menelan semua sentuhan jari saat Mode Saku ON. */
+    private fun addShield() {
+        val v = View(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnTouchListener { _, _ -> true }
+        }
+        val p = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,   // awalnya tembus sentuh (Mode Saku OFF)
+            PixelFormat.TRANSLUCENT
+        )
+        try {
+            windowManager?.addView(v, p)
+            shieldView = v
+            shieldParams = p
+        } catch (_: Exception) {
+            shieldView = null
+            shieldParams = null
+        }
+    }
+
+    private fun setShieldTouchable(on: Boolean) {
+        val p = shieldParams ?: return
+        val v = shieldView ?: return
+        val f = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val touchableNow = (p.flags and f) == 0
+        if (touchableNow == on) return
+        p.flags = if (on) p.flags and f.inv() else p.flags or f
+        try { windowManager?.updateViewLayout(v, p) } catch (_: Exception) {}
+    }
+
+    private fun setPocketMode(on: Boolean) {
+        if (on && shieldView == null) {
+            Toast.makeText(this, "Mode saku tidak bisa dipasang di HP ini", Toast.LENGTH_LONG).show()
+            return
+        }
+        pocketMode = on
+        uiHandler.removeCallbacks(shieldRestore)
+        setShieldTouchable(on)
+        setStatus(if (on) "🔒 Mode saku ON: sentuhan jari diblok, bot tetap jalan" else "🔓 Mode saku OFF")
+    }
+
+    /** Ketuk tombol SAKU = kunci. Saat terkunci, TAHAN 2 detik untuk membuka (ketukan tidak sengaja tidak membuka). */
+    private fun attachPocketTouch(v: View) {
+        var unlockRun: Runnable? = null
+        var unlockedByHold = false
+        v.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    unlockedByHold = false
+                    if (pocketMode) {
+                        val r = Runnable {
+                            unlockedByHold = true
+                            setPocketMode(false)
+                        }
+                        unlockRun = r
+                        uiHandler.postDelayed(r, POCKET_UNLOCK_MS)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    unlockRun?.let { uiHandler.removeCallbacks(it) }
+                    unlockRun = null
+                    if (!pocketMode && !unlockedByHold) setPocketMode(true)
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    unlockRun?.let { uiHandler.removeCallbacks(it) }
+                    unlockRun = null
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    /** Kirim gerakan sentuh milik bot. Saat Mode Saku ON, lapisan anti sentuh dibuat tembus sebentar saja. */
+    private fun sendGesture(g: GestureDescription): Boolean {
+        if (!pocketMode || shieldView == null) return dispatchGesture(g, null, null)
+        uiHandler.removeCallbacks(shieldRestore)
+        setShieldTouchable(false)
+        uiHandler.postDelayed({
+            val cb = object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    uiHandler.removeCallbacks(shieldRestore)
+                    uiHandler.postDelayed(shieldRestore, 80)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    uiHandler.removeCallbacks(shieldRestore)
+                    uiHandler.post(shieldRestore)
+                }
+            }
+            if (!dispatchGesture(g, cb, null)) {
+                uiHandler.removeCallbacks(shieldRestore)
+                uiHandler.post(shieldRestore)
+            }
+        }, 120)
+        uiHandler.removeCallbacks(shieldRestore)
+        uiHandler.postDelayed(shieldRestore, 2500)   // pengaman: kunci pasti kembali walau callback tidak datang
+        return true
     }
 
     /** Bubble bisa digeser: tahan lalu seret. Ketukan singkat (tanpa geser) tetap ON/OFF. */
@@ -855,7 +985,7 @@ class AutomationService : AccessibilityService() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - downX
                     val dy = e.rawY - downY
-                    if (!dragging && (abs(dx) > slop || abs(dy) > slop)) dragging = true
+                    if (!pocketMode && !dragging && (abs(dx) > slop || abs(dy) > slop)) dragging = true
                     if (dragging) {
                         val dm = resources.displayMetrics
                         val maxX = (dm.widthPixels - (overlay?.width ?: 300)).coerceAtLeast(0)
@@ -940,6 +1070,10 @@ class AutomationService : AccessibilityService() {
             text = if (enabled) "🤖 AUTO: ON" else "🤖 AUTO: OFF"
             setBackgroundColor(if (enabled) 0xEE2E7D32.toInt() else 0xEEC62828.toInt())
         }
+        pocketView?.apply {
+            text = if (pocketMode) "🔒 SAKU: ON (tahan 2 dtk = buka)" else "🔓 SAKU: OFF (ketuk = kunci)"
+            setBackgroundColor(if (pocketMode) 0xEE1565C0.toInt() else 0xEE455A64.toInt())
+        }
         applyKeepAwake()
         statusView?.text = "$statusText\n✔ $doneCount selesai | IG batch ${igDone % TASKS_PER_BREAK}/$TASKS_PER_BREAK"
     }
@@ -1012,12 +1146,15 @@ class AutomationService : AccessibilityService() {
             return
         }
         val pageLines = canonLines(lines)   // samakan teks web TurboAbonnes (Prancis/Indonesia) ke istilah PR.SOCIAL
-        val looksPr = pageLines.any {
+        // walletStep != 0: bot sedang menarik saldo; sheet "Tarik saldo"/"Periksa dan konfirmasi" menutupi menu bawah,
+        // jadi halaman tetap dianggap halaman PR supaya langkah penarikan bisa lanjut (tidak di-refresh).
+        val looksPr = walletStep != 0 || pageLines.any {
             it.norm.contains("ikuti di instagram") || it.norm.contains("ikuti di tiktok") ||
                 it.norm.contains("periksa follow saya") || it.norm.contains("buka profil dan ikuti") ||
                 it.norm.contains("tugas saya") || it.norm.contains("jeda untuk menjaga") ||
                 it.norm.contains("tugas sedang dikerjakan") || it.norm.contains("batalkan tugas") ||
-                it.norm.contains("buka postingan") || it.norm.contains("pilih tempat bekerja")
+                it.norm.contains("buka postingan") || it.norm.contains("pilih tempat bekerja") ||
+                it.norm == "jenis tugas" || Regex("^\\d+ tugas").containsMatchIn(it.norm)
         }
         if (looksPr) {
             if (pkg != null) browserPkg = pkg
@@ -1583,10 +1720,20 @@ class AutomationService : AccessibilityService() {
         if (!turboSite && handleWallet(lines, now)) return
         val check = lines.firstOrNull { it.norm.contains("periksa follow saya") }
         val reviewed = lines.any { it.norm.contains("ditinjau") }
-        val startBtn = lines.firstOrNull {
+        val confirmMark = lines.any { it.norm.contains("konfirmasi follow anda") }
+        val startBtnStrict = lines.firstOrNull {
             it.norm.startsWith("mulai") && !it.norm.contains("dalam") && it.norm.any { c -> c.isDigit() }
         }
-        val confirmMark = lines.any { it.norm.contains("konfirmasi follow anda") }
+        // Cadangan: di jendela kecil OCR kadang memecah "Mulai · $0.0021" jadi dua baris atau menambah huruf di depan
+        // (bot jadi "Menunggu jendela tugas…" terus padahal tombol Mulai terlihat). Hanya dipakai kalau jendela tugas
+        // jelas terbuka (ada "Konfirmasi follow Anda") dan tombol Mulai versi biasa tidak ketemu.
+        val startBtn = startBtnStrict ?: if (confirmMark) {
+            lines.filter {
+                val n = ocrNorm(it.norm)
+                it.norm.length <= 24 && !it.norm.contains("dalam") &&
+                    Regex("(^|[^a-z])mulal([^a-z]|$)").containsMatchIn(n)
+            }.maxByOrNull { it.rect.top }
+        } else null
         val modalOpen = check != null || startBtn != null || confirmMark || reviewed
 
         if (phase == Phase.CHECKING && (check == null || reviewed)) {
@@ -2364,7 +2511,7 @@ class AutomationService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 450))
             .build()
-        dispatchGesture(gesture, null, null)
+        sendGesture(gesture)
     }
 
     private fun launchBrowser() {
@@ -2427,12 +2574,12 @@ class AutomationService : AccessibilityService() {
             // titik ketuk tertutup bubble: tembuskan sentuhan sebentar supaya tidak malah menekan bubble
             setOverlayTouchable(false)
             uiHandler.postDelayed({
-                dispatchGesture(gesture, null, null)
+                sendGesture(gesture)
                 uiHandler.postDelayed({ setOverlayTouchable(true) }, 400)
             }, 150)
             return true
         }
-        return dispatchGesture(gesture, null, null)
+        return sendGesture(gesture)
     }
 
     companion object {
@@ -2443,6 +2590,7 @@ class AutomationService : AccessibilityService() {
         )
         // Ubah ke true kalau suatu saat mau mengerjakan tugas TikTok lagi
         private const val WALLET_EVERY = 100          // cek dompet setelah tiap 100 misi (per layar)
+        private const val POCKET_UNLOCK_MS = 2000L       // tahan tombol SAKU segini lama untuk buka kunci
         private const val WITHDRAW_MIN = 0.20         // tarik saldo kalau sudah minimal $0,20
         private const val TIKTOK_ENABLED = false
         private val PRIORITY =
