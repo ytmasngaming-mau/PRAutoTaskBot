@@ -184,6 +184,8 @@ class AutomationService : AccessibilityService() {
         var walletStepAt: Long = 0L
         var walletStartAt: Long = 0L
         var walletCheckNext: Int = 100
+        var walletRetryAt: Long = 0L
+        var rowSkip: Int = 0
         var filterTaps: Int = 0
         var lastFilterTapAt: Long = 0L
         var blockedUntil: MutableMap<Platform, Long> = mutableMapOf()
@@ -238,6 +240,8 @@ class AutomationService : AccessibilityService() {
         walletStepAt = w.walletStepAt
         walletStartAt = w.walletStartAt
         walletCheckNext = w.walletCheckNext
+        walletRetryAt = w.walletRetryAt
+        rowSkip = w.rowSkip
         filterTaps = w.filterTaps
         lastFilterTapAt = w.lastFilterTapAt
         blockedUntil = w.blockedUntil
@@ -293,6 +297,8 @@ class AutomationService : AccessibilityService() {
         w.walletStepAt = walletStepAt
         w.walletStartAt = walletStartAt
         w.walletCheckNext = walletCheckNext
+        w.walletRetryAt = walletRetryAt
+        w.rowSkip = rowSkip
         w.filterTaps = filterTaps
         w.lastFilterTapAt = lastFilterTapAt
         w.blockedUntil = blockedUntil
@@ -381,7 +387,12 @@ class AutomationService : AccessibilityService() {
     private suspend fun windowTick(now: Long, pairs: List<Triple<WinPair, Rect, Rect>>) {
         winRound = (winRound + 1) % pairs.size
         val (pair, bRect, iRect) = pairs[winRound]
-        val w = workers.getOrPut(pair.tag) { Worker(pair) }
+        val w = workers.getOrPut(pair.tag) {
+            Worker(pair).also {
+                it.igDone = statePrefs.getInt("igDone_${pair.tag}", 0)
+                it.walletCheckNext = statePrefs.getInt("walletNext_${pair.tag}", WALLET_EVERY)
+            }
+        }
         loadWorker(w)
         curTag = pair.tag
         winActive = true
@@ -472,7 +483,65 @@ class AutomationService : AccessibilityService() {
     private var walletStepAt = 0L
     private var walletStartAt = 0L
     private var walletCheckNext = 100
+    private var walletRetryAt = 0L
+    private var rowSkip = 0   // berapa baris misi teratas yang dilewati (karena targetnya diblokir)
     private var filterTaps = 0
+
+    // ---------------------------------------------------------------- Status tersimpan (bertahan walau bot di-OFF/ON atau service restart)
+
+    private val statePrefs by lazy { getSharedPreferences("bot_state", Context.MODE_PRIVATE) }
+    private fun stateTag(): String = if (winActive) curTag else "S"
+
+    /** Simpan hitungan misi IG + target cek dompet, supaya "100 misi" tidak hilang saat bot dimatikan/restart. */
+    private fun persistProgress() {
+        val t = stateTag()
+        statePrefs.edit().putInt("igDone_$t", igDone).putInt("walletNext_$t", walletCheckNext).apply()
+    }
+
+    // Target (akun orang yang harus di-follow) yang gagal berulang -> diblokir, misinya tidak diambil lagi
+    private val targetFails = mutableMapOf<String, Int>()
+    private val blockedTargets = mutableMapOf<String, Long>()   // username -> diblokir sampai (ms)
+
+    private fun loadBlockedTargets() {
+        blockedTargets.clear()
+        for (e in statePrefs.getStringSet("blocked_targets", emptySet()) ?: emptySet()) {
+            val i = e.lastIndexOf('|')
+            if (i <= 0) continue
+            val until = e.substring(i + 1).toLongOrNull() ?: continue
+            blockedTargets[e.substring(0, i)] = until
+        }
+    }
+
+    private fun saveBlockedTargets() {
+        statePrefs.edit().putStringSet("blocked_targets", blockedTargets.map { "${it.key}|${it.value}" }.toSet()).apply()
+    }
+
+    private fun isTargetBlocked(user: String?, now: Long): Boolean {
+        if (user == null) return false
+        val until = blockedTargets[user] ?: return false
+        if (now >= until) {
+            blockedTargets.remove(user)
+            targetFails.remove(user)
+            saveBlockedTargets()
+            return false
+        }
+        return true
+    }
+
+    private fun recordTargetFail(user: String?, now: Long) {
+        if (user == null) return
+        val n = (targetFails[user] ?: 0) + 1
+        targetFails[user] = n
+        if (n >= MAX_TARGET_FAILS) {
+            blockedTargets[user] = now + TARGET_BLOCK_MS
+            saveBlockedTargets()
+            setStatus("⛔ @$user gagal $n× -> diblokir ${fmtDur(TARGET_BLOCK_MS)}, misinya tidak diambil lagi")
+        }
+    }
+
+    private fun clearTargetFails(user: String?) {
+        if (user != null) targetFails.remove(user)
+    }
     private var lastFilterTapAt = 0L
 
     /** Klik tombol lewat aksesibilitas (tanpa koordinat), cocok untuk jendela melayang yang diperkecil. */
@@ -602,10 +671,27 @@ class AutomationService : AccessibilityService() {
         return parseUsd(best.text)
     }
 
-    private fun walletFinish(now: Long, withdrawn: Boolean, msg: String) {
+    /**
+     * withdrawn = true  -> penarikan sukses, cek berikutnya 100 misi lagi.
+     * insufficient = true -> saldo belum cukup: cek lagi 10 misi kemudian (bukan error).
+     * keduanya false    -> gagal teknis (menu tidak ketemu, OCR gagal, dll): coba lagi 3 menit kemudian,
+     *                      BUKAN menunggu 10 misi lagi seperti sebelumnya.
+     */
+    private fun walletFinish(now: Long, withdrawn: Boolean, msg: String, insufficient: Boolean = false) {
         walletStep = 0
         walletDue = false
-        if (withdrawn) walletCheckNext = igDone + WALLET_EVERY   // 100 misi lagi (per layar) sebelum cek berikutnya
+        when {
+            withdrawn -> {
+                walletCheckNext = igDone + WALLET_EVERY   // 100 misi lagi (per layar) sebelum cek berikutnya
+                walletRetryAt = 0L
+            }
+            insufficient -> {
+                walletCheckNext = igDone + TASKS_PER_BREAK
+                walletRetryAt = 0L
+            }
+            else -> walletRetryAt = now + WALLET_RETRY_MS
+        }
+        persistProgress()
         doRefresh(now, msg)   // kembali ke daftar tugas
     }
 
@@ -616,6 +702,9 @@ class AutomationService : AccessibilityService() {
      */
     private fun handleWallet(lines: List<OcrLine>, now: Long): Boolean {
         if (walletStep == 0) {
+            // Arm otomatis: tidak lagi hanya di detik jeda-10-misi. Selama hitungan sudah >= target, cek dompet di
+            // kesempatan pertama (halaman daftar, tidak sedang ada misi jalan), dan ulangi kalau sempat gagal teknis.
+            if (!walletDue && igDone >= walletCheckNext && now >= walletRetryAt) walletDue = true
             if (!walletDue || phase != Phase.LIST) return false
             val busy = lines.any {
                 it.norm.contains("tugas berikutnya") || it.norm.contains("periksa follow saya") ||
@@ -675,7 +764,7 @@ class AutomationService : AccessibilityService() {
                     walletStep = 3
                     walletStepAt = now
                 } else {
-                    walletFinish(now, false, "Saldo \$$bal belum cukup \$0.20, lanjut kerja")
+                    walletFinish(now, false, "Saldo \$$bal belum cukup \$0.20, lanjut kerja", insufficient = true)
                 }
                 return true
             }
@@ -763,6 +852,7 @@ class AutomationService : AccessibilityService() {
         } catch (_: Exception) {
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        loadBlockedTargets()
         showOverlay()
         try {
             val f = IntentFilter(Intent.ACTION_SCREEN_OFF)
@@ -1107,7 +1197,8 @@ class AutomationService : AccessibilityService() {
             refreshAfterDone = false
             emptyUntil.clear()
             waitingAll = false
-            igDone = 0
+            igDone = statePrefs.getInt("igDone_S", 0)   // tidak di-nol-kan lagi: hitungan 100 misi bertahan antar ON/OFF
+            rowSkip = 0
             shotSeenTicks = 0
             pageLoadUntil = 0L
             stallSince = 0L
@@ -1115,7 +1206,8 @@ class AutomationService : AccessibilityService() {
             winRound = -1
             walletDue = false
             walletStep = 0
-            walletCheckNext = WALLET_EVERY
+            walletCheckNext = statePrefs.getInt("walletNext_S", WALLET_EVERY)
+            walletRetryAt = 0L
             filterTaps = 0
             setStatus("Bot jalan. Buka halaman Tugas.")
         } else {
@@ -1138,7 +1230,7 @@ class AutomationService : AccessibilityService() {
             setBackgroundColor(if (pocketMode) 0xEE1565C0.toInt() else 0xEE455A64.toInt())
         }
         applyKeepAwake()
-        statusView?.text = "$statusText\n✔ $doneCount selesai | IG batch ${igDone % TASKS_PER_BREAK}/$TASKS_PER_BREAK"
+        statusView?.text = "$statusText\n✔ $doneCount selesai | IG batch ${igDone % TASKS_PER_BREAK}/$TASKS_PER_BREAK | total IG $igDone (cek dompet di $walletCheckNext)"
     }
 
     private fun setStatus(s: String) {
@@ -1999,10 +2091,17 @@ class AutomationService : AccessibilityService() {
                 if (!TIKTOK_ENABLED && detectTaskPlatform(lines) == Platform.TIKTOK) {
                     // TikTok dimatikan: tugas TikTok yang terlanjur terbuka dibatalkan
                     setStatus("Tugas TikTok dilewati (TikTok dimatikan)")
-                    cancelTask(lines, now)
+                    cancelTask(lines, now, countFail = false)
                     return
                 }
                 targetUser = parseTarget(lines)
+                if (isTargetBlocked(targetUser, now)) {
+                    // Akun ini sudah gagal berulang: batalkan, jangan dikerjakan, dan lompati barisnya di daftar
+                    rowSkip++
+                    cancelTask(lines, now, countFail = false)
+                    setStatus("⛔ @$targetUser diblokir (gagal berulang), dilewati. Ambil misi berikutnya.")
+                    return
+                }
                 taskPlatform = detectTaskPlatform(lines) ?: choosePlatform(now) ?: taskPlatform
                 tapLink(lines)
                 phase = Phase.IN_INSTAGRAM
@@ -2064,17 +2163,17 @@ class AutomationService : AccessibilityService() {
     private fun listStep(lines: List<OcrLine>, now: Long, platform: Platform) {
         if (!canStartNew(now)) return
         val h = viewH()
-        val strictRow = lines
+        val strictRows = lines
             .filter {
                 it.norm.contains(platform.rowKey) && !it.norm.contains("suka") &&
                     !it.norm.contains("dimulai") && !it.norm.contains("dikerjakan") &&
                     it.rect.centerY() > h * 0.18 && it.rect.centerY() < h * 0.85
             }
-            .minByOrNull { it.rect.top }
+            .sortedBy { it.rect.top }
         // Cadangan (hanya dipakai kalau cara di atas tidak menemukan apa pun): di jendela kecil / layar B,
         // tulisan "Ikuti di Instagram" bisa terbaca OCR dengan huruf tertukar (mis. "lkuti di lnstagram")
         // atau posisinya di luar batas 18%-85% tinggi jendela, sehingga tugas dianggap tidak ada.
-        val row = strictRow ?: lines
+        val rows = if (strictRows.isNotEmpty()) strictRows else lines
             .filter {
                 val n = ocrNorm(it.norm)
                 (n.contains(ocrNorm(platform.rowKey)) || n.contains(ocrNorm("di ${platform.label}"))) &&
@@ -2082,7 +2181,9 @@ class AutomationService : AccessibilityService() {
                     !it.norm.contains("dimulai") && !it.norm.contains("dikerjakan") &&
                     it.rect.centerY() > h * 0.12 && it.rect.centerY() < h * 0.97
             }
-            .minByOrNull { it.rect.top }
+            .sortedBy { it.rect.top }
+        // rowSkip > 0: baris teratas adalah misi yang targetnya diblokir -> ambil baris di bawahnya
+        val row = rows.getOrNull(rowSkip)
         if (row == null) {
             // Sheet filter / loading: jangan anggap misi habis (ini yang bikin jeda palsu setelah logo 3/3)
             if (lines.any { it.norm == "jenis tugas" || it.norm == "semua jenis" }) {
@@ -2105,6 +2206,7 @@ class AutomationService : AccessibilityService() {
             if (idleTicks >= 5) {
                 // Misi follow platform ini habis: refresh web, lalu pilih platform berikutnya
                 idleTicks = 0
+                rowSkip = 0
                 emptyUntil[platform] = now + emptyRetry(platform)
                 emptyAtCount[platform] = lastCount[platform] ?: Int.MAX_VALUE
                 doRefresh(now, "Misi follow ${platform.label} habis")
@@ -2146,6 +2248,7 @@ class AutomationService : AccessibilityService() {
 
     private fun onTaskDone(now: Long) {
         doneCount++
+        clearTargetFails(targetUser)
         val donePlatform = taskPlatform
         resetTask()
         refreshAfterDone = true
@@ -2165,13 +2268,15 @@ class AutomationService : AccessibilityService() {
         } else {
             setStatus("✅ Tugas selesai. Jeda sebelum tugas berikutnya.")
         }
+        persistProgress()
     }
 
-    private fun cancelTask(lines: List<OcrLine>, now: Long) {
+    private fun cancelTask(lines: List<OcrLine>, now: Long, countFail: Boolean = true) {
         lines.firstOrNull { it.norm.contains("batalkan tugas") }?.let { tap(it.rect) }
         resetTask()
         nextAllowedAt = now + 4000
         setStatus("Tugas dibatalkan (gagal). Lanjut berikutnya.")
+        if (countFail) recordTargetFail(targetUser, now)   // setelah setStatus supaya info blokir tidak tertimpa
     }
 
     private fun resetTask() {
@@ -2750,6 +2855,9 @@ class AutomationService : AccessibilityService() {
         private const val WALLET_EVERY = 100          // cek dompet setelah tiap 100 misi (per layar)
         private const val POCKET_UNLOCK_MS = 1500L       // tahan tombol SAKU segini lama untuk buka kunci
         private const val WITHDRAW_MIN = 0.20         // tarik saldo kalau sudah minimal $0,20
+        private const val WALLET_RETRY_MS = 180_000L     // cek dompet gagal teknis -> coba lagi 3 menit kemudian
+        private const val MAX_TARGET_FAILS = 2           // misi dibatalkan karena gagal sebanyak ini -> akun target diblokir
+        private const val TARGET_BLOCK_MS = 86_400_000L  // lama blokir akun target: 24 jam
         private const val TIKTOK_ENABLED = false
         private val PRIORITY =
             if (TIKTOK_ENABLED) listOf(Platform.TIKTOK, Platform.INSTAGRAM) else listOf(Platform.INSTAGRAM)
