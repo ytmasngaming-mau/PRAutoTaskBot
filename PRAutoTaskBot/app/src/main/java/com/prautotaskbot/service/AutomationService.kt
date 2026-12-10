@@ -526,7 +526,8 @@ class AutomationService : AccessibilityService() {
 
     // ---------------------------------------------------------------- Filter "Jenis" = Follow, dan tarik saldo otomatis
 
-    /** Pilih jenis tugas "Follow" di daftar tugas (supaya daftar hanya berisi tugas follow dan tidak terpotong). */
+    /** Pilih jenis tugas "Follow" di daftar tugas (supaya daftar hanya berisi tugas follow dan tidak terpotong).
+     *  Hanya dipanggil SETELAH tab platform sudah benar, supaya tidak bentrok dengan klik logo. */
     private fun ensureFollowFilter(lines: List<OcrLine>, now: Long): Boolean {
         if (filterTaps >= 4 || now - lastFilterTapAt < 2500) return false
         // Jendela pilihan "Jenis tugas" terbuka -> pilih "Follow"
@@ -535,6 +536,9 @@ class AutomationService : AccessibilityService() {
             tap(opt.rect)
             filterTaps++
             lastFilterTapAt = now
+            // Filter berhasil dipilih: reset hitungan tab supaya tidak "3/3 habis" karena sheet sempat menutupi
+            tabTaps = 0
+            tabTapsFor = null
             setStatus("Memilih jenis tugas: Follow")
             return true
         }
@@ -1909,14 +1913,19 @@ class AutomationService : AccessibilityService() {
                 }
                 // Baca angka di tab: tab berangka 0 = tidak ada misi, jangan dikunjungi (tidak "memaksa" cari)
                 val loadingNow = isLoadingOrError(lines)
+                val filterSheetOpen = lines.any { it.norm == "jenis tugas" || it.norm == "semua jenis" }
                 for ((pl, c) in tabCounts(lines)) {
                     lastCount[pl] = c
                     val until = emptyUntil[pl]
                     if (c == 0) {
-                        // angka 0 saat halaman masih memuat itu belum benar-benar "habis": tunggu stabil beberapa detik
+                        // angka 0 saat halaman masih memuat / sheet filter terbuka: belum benar-benar "habis"
+                        if (loadingNow || filterSheetOpen) {
+                            zeroTicks[pl] = 0
+                            continue
+                        }
                         val z = (zeroTicks[pl] ?: 0) + 1
                         zeroTicks[pl] = z
-                        if (z >= 4 && !loadingNow) {
+                        if (z >= 4) {
                             if (until == null || now >= until) emptyUntil[pl] = now + emptyRetry(pl)
                             emptyAtCount[pl] = 0
                         }
@@ -1963,9 +1972,10 @@ class AutomationService : AccessibilityService() {
                     doRefresh(now, "Jeda ${want.label} selesai")
                     return
                 }
-                // 4. Klik logo platform dulu (setelah refresh halaman kembali ke "Semua")
-                if (!turboSite && ensureFollowFilter(lines, now)) return
+                // 4. Urutan wajib: (a) tab/logo platform dulu, (b) baru filter jenis Follow, (c) ambil tugas.
+                // Jangan campur: bentrok logo vs jenis misi bikin tabTaps 3/3 lalu bot mengira misi habis.
                 if (!turboSite && selectPlatformTab(lines, now, want)) return
+                if (!turboSite && ensureFollowFilter(lines, now)) return
                 // 5. Baru ambil tugas baru
                 listStep(lines, now, want)
             } else if (now - phaseSince > 15000) {
@@ -2074,6 +2084,11 @@ class AutomationService : AccessibilityService() {
             }
             .minByOrNull { it.rect.top }
         if (row == null) {
+            // Sheet filter / loading: jangan anggap misi habis (ini yang bikin jeda palsu setelah logo 3/3)
+            if (lines.any { it.norm == "jenis tugas" || it.norm == "semua jenis" }) {
+                setStatus("Menunggu filter jenis tugas menutup…")
+                return
+            }
             if (isLoadingOrError(lines)) {
                 // "Memuat tugas…" / "Tidak dapat memuat": BUKAN misi habis. Jangan tandai habis; refresh kalau kelamaan.
                 loadingTicks++
@@ -2354,6 +2369,11 @@ class AutomationService : AccessibilityService() {
     /** Klik logo platform (urutan tab: Semua, Instagram, TikTok, ...). true = masih sibuk di langkah ini. */
     private fun selectPlatformTab(lines: List<OcrLine>, now: Long, want: Platform): Boolean {
         val h = viewH()
+        // Sheet "Jenis tugas" sedang terbuka: jangan klik logo (tertutup sheet) dan JANGAN naikkan tabTaps
+        if (lines.any { it.norm == "jenis tugas" || it.norm == "semua jenis" }) {
+            setStatus("Menunggu pilihan jenis tugas selesai sebelum klik logo…")
+            return true
+        }
         if (shownPlatform(lines, h) == want) {
             tabTaps = 0
             tabTapsFor = null
@@ -2363,15 +2383,26 @@ class AutomationService : AccessibilityService() {
             tabTapsFor = want
             tabTaps = 0
         }
-        if (tabTaps >= 3) return false
+        // Sudah 3x gagal: jangan anggap misi habis — refresh dulu supaya tab & daftar bersih, lalu coba lagi
+        if (tabTaps >= 3) {
+            tabTaps = 0
+            tabTapsFor = null
+            doRefresh(now, "Tab ${want.label} gagal dipilih 3x, refresh")
+            return true
+        }
         if (now - lastTabTapAt < 1800) {
             setStatus("Menunggu tab ${want.label} terbuka…")
             return true
         }
         val semua = lines.filter { it.norm == "semua" }.minByOrNull { it.rect.top }
         if (semua == null) {
+            // Jangan buru-buru naikkan tabTaps kalau halaman masih loading (OCR belum lihat "Semua")
+            if (isLoadingOrError(lines)) {
+                setStatus("Halaman masih memuat, menunggu tab ${want.label}…")
+                return true
+            }
             tabTaps++
-            setStatus("Mencari tab ${want.label}…")
+            setStatus("Mencari tab ${want.label}… ($tabTaps/3)")
             return true
         }
         val w = viewW()
@@ -2389,9 +2420,10 @@ class AutomationService : AccessibilityService() {
             val span = (plus.rect.centerX() - semua.rect.centerX()).toFloat()
             val tiles = (3..8).minByOrNull { abs(span - (it - 1) * spacing(it)) } ?: 4
             if (idx + 1 >= tiles - 1) {
-                tabTaps = 3
-                setStatus("Tab ${want.label} tidak ada")
-                return false
+                tabTaps = 0
+                tabTapsFor = null
+                doRefresh(now, "Tab ${want.label} tidak ada di baris, refresh")
+                return true
             }
             val cx = (semua.rect.centerX() + spacing(tiles) * (idx + 1)).toInt()
             val cy = semua.rect.centerY()
@@ -2402,7 +2434,7 @@ class AutomationService : AccessibilityService() {
         }
         if (target == null) {
             tabTaps++
-            setStatus("Tab ${want.label} tidak terlihat…")
+            setStatus("Tab ${want.label} tidak terlihat… ($tabTaps/3)")
             return true
         }
         tap(target)
