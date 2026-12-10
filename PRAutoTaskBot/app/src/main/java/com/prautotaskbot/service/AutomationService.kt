@@ -709,7 +709,9 @@ class AutomationService : AccessibilityService() {
      * keduanya false    -> gagal teknis (menu tidak ketemu, OCR gagal, dll): coba lagi 3 menit kemudian,
      *                      BUKAN menunggu 10 misi lagi seperti sebelumnya.
      */
-    private fun walletFinish(now: Long, withdrawn: Boolean, msg: String, insufficient: Boolean = false) {
+    private fun walletFinish(
+        now: Long, withdrawn: Boolean, msg: String, insufficient: Boolean = false, pending: Boolean = false
+    ) {
         walletStep = 0
         walletDue = false
         when {
@@ -721,6 +723,7 @@ class AutomationService : AccessibilityService() {
                 walletCheckNext = igDone + TASKS_PER_BREAK
                 walletRetryAt = 0L
             }
+            pending -> walletRetryAt = now + WALLET_PENDING_WAIT_MS   // ada penarikan belum cair: JANGAN tarik lagi, cek ulang lama
             else -> walletRetryAt = now + WALLET_RETRY_MS
         }
         persistProgress()
@@ -752,7 +755,13 @@ class AutomationService : AccessibilityService() {
             return true
         }
         val h = viewH()
-        val onWallet = lines.any { it.norm == "tarik saldo" } ||
+        // Penarikan sebelumnya belum cair: situs menampilkan "Permintaan Anda sedang menunggu pencairan",
+        // tombol "Lihat permintaan" (tombol Tarik saldo hilang), atau banner "Pencairan Anda: Dijeda".
+        val pendingWd = lines.any {
+            it.norm.contains("menunggu pencairan") || it.norm.contains("permintaan baru dapat") ||
+                it.norm == "lihat permintaan" || it.norm.contains("pencairan anda") && it.norm.contains("dijeda")
+        }
+        val onWallet = lines.any { it.norm == "tarik saldo" } || pendingWd ||
             (lines.any { it.norm == "saldo" } && lines.any { it.norm.contains("riwayat") })
         when (walletStep) {
             1 -> {
@@ -785,6 +794,15 @@ class AutomationService : AccessibilityService() {
                     else setStatus("Menunggu halaman Dompet…")
                     return true
                 }
+                if (pendingWd) {
+                    walletFinish(now, false, "Penarikan sebelumnya belum cair, tidak menarik lagi", pending = true)
+                    return true
+                }
+                val sinceWd = now - statePrefs.getLong("lastWithdraw_${stateTag()}", 0L)
+                if (sinceWd in 0L until WITHDRAW_COOLDOWN_MS) {
+                    walletFinish(now, false, "Baru menarik ${fmtDur(sinceWd)} lalu, tunggu dulu", pending = true)
+                    return true
+                }
                 val bal = readBalance(lines)
                 if (bal == null) {
                     if (now - walletStepAt > 15_000L) walletFinish(now, false, "Saldo tidak terbaca")
@@ -804,6 +822,10 @@ class AutomationService : AccessibilityService() {
                 if (lines.any { it.norm == "lanjutkan" }) {
                     walletStep = 4
                     walletStepAt = now
+                    return true
+                }
+                if (pendingWd) {
+                    walletFinish(now, false, "Ada penarikan menunggu pencairan, dibatalkan", pending = true)
                     return true
                 }
                 val btn = lines.filter { it.norm == "tarik saldo" }.minByOrNull { it.rect.centerY() }
@@ -841,6 +863,8 @@ class AutomationService : AccessibilityService() {
                         walletFinish(now, false, "Jumlah penarikan terlalu kecil, dibatalkan")
                     } else {
                         tap(ok.rect)
+                        // Catat waktu penarikan (tersimpan) supaya tidak pernah menarik dua kali berdekatan
+                        statePrefs.edit().putLong("lastWithdraw_${stateTag()}", now).apply()
                         setStatus("Penarikan dikonfirmasi")
                         walletStep = 6
                         walletStepAt = now
@@ -2891,6 +2915,8 @@ class AutomationService : AccessibilityService() {
         private const val WALLET_EVERY = 100          // cek dompet setelah tiap 100 misi (per layar)
         private const val POCKET_UNLOCK_MS = 1500L       // tahan tombol SAKU segini lama untuk buka kunci
         private const val WITHDRAW_MIN = 0.20         // tarik saldo kalau sudah minimal $0,20
+        private const val WALLET_PENDING_WAIT_MS = 3_600_000L   // ada penarikan belum cair -> cek dompet lagi 1 jam kemudian
+        private const val WITHDRAW_COOLDOWN_MS = 7_200_000L     // setelah menarik, minimal 2 jam sebelum boleh menarik lagi
         private const val WALLET_RETRY_MS = 180_000L     // cek dompet gagal teknis -> coba lagi 3 menit kemudian
         private const val MAX_TARGET_FAILS = 2           // misi dibatalkan karena gagal sebanyak ini -> akun target diblokir
         private const val TARGET_BLOCK_MS = 86_400_000L  // lama blokir akun target: 24 jam
