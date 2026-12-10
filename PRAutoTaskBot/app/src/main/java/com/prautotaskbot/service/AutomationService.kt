@@ -3,7 +3,10 @@ package com.prautotaskbot.service
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
@@ -757,6 +760,12 @@ class AutomationService : AccessibilityService() {
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         showOverlay()
+        try {
+            val f = IntentFilter(Intent.ACTION_SCREEN_OFF)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOffReceiver, f, Context.RECEIVER_NOT_EXPORTED)
+            else registerReceiver(screenOffReceiver, f)
+        } catch (_: Exception) {
+        }
         startLoop()
     }
 
@@ -783,6 +792,9 @@ class AutomationService : AccessibilityService() {
     }
 
     private fun stopAll() {
+        pocketMode = false
+        setShieldTouchable(false)
+        try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
         ScreenCaptureService.stop(this)
         loopJob?.cancel()
         job.cancel()
@@ -841,7 +853,7 @@ class AutomationService : AccessibilityService() {
         }
         overlayParams = params
         attachDrag(toggle, params) {   // ketuk = ON/OFF, geser = pindahkan bubble
-            if (pocketMode) setStatus("🔒 Mode saku ON: tahan tombol SAKU 2 detik untuk membuka kunci") else toggleEnabled()
+            if (pocketMode) setStatus("🔒 Mode saku ON: tahan tombol SAKU 1,5 detik atau tekan tombol power") else toggleEnabled()
         }
         attachPocketTouch(pocket)
         attachDrag(status, params, null)                 // teks status juga bisa dipakai menggeser
@@ -866,9 +878,8 @@ class AutomationService : AccessibilityService() {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            // Sengaja TIDAK menutup bilah status & bilah navigasi, supaya HP tidak pernah terkunci total
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,   // awalnya tembus sentuh (Mode Saku OFF)
             PixelFormat.TRANSLUCENT
         )
@@ -900,7 +911,26 @@ class AutomationService : AccessibilityService() {
         pocketMode = on
         uiHandler.removeCallbacks(shieldRestore)
         setShieldTouchable(on)
-        setStatus(if (on) "🔒 Mode saku ON: sentuhan jari diblok, bot tetap jalan" else "🔓 Mode saku OFF")
+        if (on) bringBubbleToFront()
+        setStatus(if (on) "🔒 Mode saku ON: layar terkunci. Buka: tahan tombol SAKU 2 detik, atau tekan tombol power" else "🔓 Mode saku OFF")
+    }
+
+    /** Pasang ulang bubble supaya pasti berada di atas lapisan anti sentuh (tombol SAKU harus selalu bisa dipencet). */
+    private fun bringBubbleToFront() {
+        val v = overlay ?: return
+        val p = overlayParams ?: return
+        try {
+            windowManager?.removeView(v)
+            windowManager?.addView(v, p)
+        } catch (_: Exception) {
+        }
+    }
+
+    // Jalan keluar utama: tombol power (layar mati) SELALU membuka kunci saku.
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (pocketMode) setPocketMode(false)
+        }
     }
 
     /** Ketuk tombol SAKU = kunci. Saat terkunci, TAHAN 2 detik untuk membuka (ketukan tidak sengaja tidak membuka). */
@@ -924,7 +954,9 @@ class AutomationService : AccessibilityService() {
                 MotionEvent.ACTION_UP -> {
                     unlockRun?.let { uiHandler.removeCallbacks(it) }
                     unlockRun = null
-                    if (!pocketMode && !unlockedByHold) setPocketMode(true)
+                    if (!pocketMode && !unlockedByHold) {
+                        if (enabled) setPocketMode(true) else setStatus("Nyalakan AUTO dulu, baru kunci saku")
+                    }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
@@ -1070,8 +1102,13 @@ class AutomationService : AccessibilityService() {
             text = if (enabled) "🤖 AUTO: ON" else "🤖 AUTO: OFF"
             setBackgroundColor(if (enabled) 0xEE2E7D32.toInt() else 0xEEC62828.toInt())
         }
+        if (pocketMode && !enabled) {   // bot mati -> kunci tidak ada gunanya, langsung lepas
+            pocketMode = false
+            uiHandler.removeCallbacks(shieldRestore)
+            setShieldTouchable(false)
+        }
         pocketView?.apply {
-            text = if (pocketMode) "🔒 SAKU: ON (tahan 2 dtk = buka)" else "🔓 SAKU: OFF (ketuk = kunci)"
+            text = if (pocketMode) "🔒 SAKU: ON (tahan 1,5 dtk / tombol power = buka)" else "🔓 SAKU: OFF (ketuk = kunci)"
             setBackgroundColor(if (pocketMode) 0xEE1565C0.toInt() else 0xEE455A64.toInt())
         }
         applyKeepAwake()
@@ -2590,7 +2627,7 @@ class AutomationService : AccessibilityService() {
         )
         // Ubah ke true kalau suatu saat mau mengerjakan tugas TikTok lagi
         private const val WALLET_EVERY = 100          // cek dompet setelah tiap 100 misi (per layar)
-        private const val POCKET_UNLOCK_MS = 2000L       // tahan tombol SAKU segini lama untuk buka kunci
+        private const val POCKET_UNLOCK_MS = 1500L       // tahan tombol SAKU segini lama untuk buka kunci
         private const val WITHDRAW_MIN = 0.20         // tarik saldo kalau sudah minimal $0,20
         private const val TIKTOK_ENABLED = false
         private val PRIORITY =
