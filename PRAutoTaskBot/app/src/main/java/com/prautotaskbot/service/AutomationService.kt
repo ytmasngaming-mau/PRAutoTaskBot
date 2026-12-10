@@ -812,6 +812,22 @@ class AutomationService : AccessibilityService() {
     // ---------------------------------------------------------------- UI
 
     private fun showOverlay() {
+        // Pastikan HANYA satu bubble: buang overlay & shield lama dulu (service reconnect / hot-reload)
+        overlay?.let {
+            try { windowManager?.removeView(it) } catch (_: Exception) {}
+        }
+        overlay = null
+        toggleView = null
+        pocketView = null
+        statusView = null
+        overlayParams = null
+        shieldView?.let {
+            try { windowManager?.removeView(it) } catch (_: Exception) {}
+        }
+        shieldView = null
+        shieldParams = null
+        pocketMode = false
+
         val toggle = TextView(this).apply {
             textSize = 15f
             setTextColor(Color.WHITE)
@@ -853,11 +869,13 @@ class AutomationService : AccessibilityService() {
             y = 120
         }
         overlayParams = params
-        attachDrag(toggle, params) {   // ketuk = ON/OFF, geser = pindahkan bubble
-            if (pocketMode) setStatus("🔒 Mode saku ON: tahan tombol SAKU 1,5 detik atau tekan tombol power") else toggleEnabled()
+        // Seluruh kotak bisa digeser (bukan cuma teks AUTO / status)
+        attachDrag(box, params) {
+            if (pocketMode) setStatus("🔒 Mode saku ON: tahan tombol SAKU 1,5 detik atau tekan tombol power")
+            else toggleEnabled()
         }
+        // Tombol SAKU: long-press unlock, jangan digeser lewat listener ini
         attachPocketTouch(pocket)
-        attachDrag(status, params, null)                 // teks status juga bisa dipakai menggeser
         addShield()   // lapisan anti sentuh dipasang SEBELUM bubble supaya bubble tetap di atasnya
         try {
             windowManager?.addView(box, params)
@@ -1471,16 +1489,28 @@ class AutomationService : AccessibilityService() {
             fromNodes = followRect != null || followingRect != null
         }
         if (platform == Platform.INSTAGRAM && !fromNodes) {
-            // KEAMANAN: tulisan "Mengikuti"/"Diminta" hanya dipercaya kalau
-            //  (a) satu baris dengan tombol "Kirim pesan", atau
-            //  (b) baris statistik (postingan/pengikut) terlihat jelas di atasnya DAN barisnya pendek (tombol satu bar penuh).
-            // Kalau baris statistik tertutup, tulisan "mengikuti" di statistik bisa tertukar dengan tombol, jadi ditolak.
+            // KEAMANAN: tolak "mengikuti" dari baris statistik ("3 mengikuti" / "436 pengikut").
+            // Terima tombol "Mengikuti"/"Diminta" kalau:
+            //  (a) sejajar "Kirim pesan" (layout 2 tombol), ATAU
+            //  (b) layout 1 tombol: baris pendek tanpa angka, di zona tombol aksi profil
+            //      (di bawah header, di atas grid postingan) — banyak profil cuma punya 1 tombol.
             val fr = followingRect
             if (fr != null) {
+                val alignedMsg = anchorYs.any { abs(it - fr.centerY()) < 70 }
                 val candLine = zoneLines.firstOrNull { it.rect.contains(fr.centerX(), fr.centerY()) }
-                val short = candLine != null && candLine.words.size <= 3
-                val aligned = anchorYs.any { abs(it - fr.centerY()) < 70 }
-                if (!(aligned || (statFound && short))) followingRect = null
+                    ?: zoneLines.minByOrNull { abs(it.rect.centerY() - fr.centerY()) }
+                val hasDigitNear = candLine != null && (
+                    candLine.words.any { w -> w.raw.any { it.isDigit() } || w.norm.any { it.isDigit() } } ||
+                        candLine.norm.any { it.isDigit() }
+                )
+                // Zona tombol aksi: di bawah judul/statistik, bukan di grid
+                val inActionZone = fr.centerY() in (h * 0.12f).toInt()..(h * 0.42f).toInt()
+                val shortBtn = candLine != null && candLine.words.size <= 3 &&
+                    candLine.norm.length in 5..24
+                val singleBtnOk = inActionZone && shortBtn && !hasDigitNear
+                if (hasDigitNear || !(alignedMsg || singleBtnOk)) {
+                    followingRect = null
+                }
             }
         }
         if (platform == Platform.TIKTOK && followingRect == null && followRect == null &&
@@ -1508,8 +1538,10 @@ class AutomationService : AccessibilityService() {
             // Yang menentukan adalah LINK di misi, bukan username yang tertulis (bisa username lama, mis.
             // @transikasi padahal profilnya @transitira). Link selalu membuka akun yang benar, jadi terima
             // profil BARU (beda dari profil terakhir yang dikerjakan) yang sudah stabil sebentar.
+            // Hanya terima profil "beda nama" kalau username target tetap ketemu di halaman
+            // (link benar, judul OCR beda). Kalau target tidak ketemu sama sekali → jangan anggap onTarget.
             if (sameHdr(hdrNow, mismatchHdr)) {
-                if (now - mismatchSince >= MISMATCH_ACCEPT_MS) {
+                if (now - mismatchSince >= MISMATCH_ACCEPT_MS && nodesContainTarget(targetUser ?: "")) {
                     acceptedProfileHdr = hdrNow
                     onTarget = true
                     setStatus("Profil dari link dibuka (nama beda dari @${targetUser ?: "?"}), lanjut")
@@ -1531,10 +1563,10 @@ class AutomationService : AccessibilityService() {
                         setStatus("Menunggu profil @${targetUser ?: "?"}…")
                     }
                 } else if (followingRect != null) {
-                    // KEAMANAN: harus terlihat 2 kali berturut-turut sebelum percaya "sudah mengikuti"
+                    // KEAMANAN: harus terlihat 3 kali berturut-turut + onTarget sudah strict
                     followSeenTicks++
-                    if (followSeenTicks < 2) {
-                        setStatus("Memastikan sudah mengikuti…")
+                    if (followSeenTicks < 3) {
+                        setStatus("Memastikan sudah mengikuti ($followSeenTicks/3)…")
                         return
                     }
                     followSeenTicks = 0
@@ -1572,18 +1604,29 @@ class AutomationService : AccessibilityService() {
                 }
             }
             Phase.IG_CLICKED -> {
-                if (onTarget && followingOk) {
+                if (onTarget && followingOk && followingRect != null) {
+                    // Harus stabil 3 tick juga setelah menekan Ikuti (hindari false positive 1 frame)
+                    followSeenTicks++
+                    if (followSeenTicks < 3) {
+                        setStatus("Memastikan follow berhasil ($followSeenTicks/3)…")
+                        return
+                    }
+                    followSeenTicks = 0
                     verifiedFollow = true
                     lastProfileHdr = hdrNow
                     returnToBrowser(now, "Berhasil mengikuti")
-                } else if (now - phaseSince > 3500) {
+                } else if (now - phaseSince > 4000) {
+                    followSeenTicks = 0
                     if (onTarget && followRect != null && igRetries < 2) {
                         igRetries++
                         tap(followRect)
                         phaseSince = now
+                        setStatus("Ikuti belum berubah, tekan lagi ($igRetries/2)…")
                     } else {
                         retryProfile(now, "Ikuti belum berhasil")
                     }
+                } else {
+                    setStatus("Menunggu tombol berubah jadi Mengikuti…")
                 }
             }
             Phase.RETURNING -> {
@@ -1596,25 +1639,29 @@ class AutomationService : AccessibilityService() {
         }
     }
 
-    /** Cocokkan nama akun di profil (Instagram: judul; TikTok: baris @username) dengan akun target. */
+    /** Cocokkan nama akun di profil (Instagram: judul; TikTok: baris @username) dengan akun target.
+     *  PENTING: judul kosong / tidak terbaca = BELUM yakin (return false), jangan menganggap sudah di profil benar.
+     *  False "onTarget" = bot mengira sudah follow padahal di profil orang lain → akun PR dibatasi. */
     private fun headerMatchesTarget(lines: List<OcrLine>, h: Int, platform: Platform): Boolean {
-        val t = targetUser?.filter { it.isLetterOrDigit() } ?: return true
-        if (t.length < 3) return true
+        val t = targetUser?.filter { it.isLetterOrDigit() } ?: return false
+        if (t.length < 3) return false
         val hdr = profileHeader(lines, h, platform)
-        if (hdr.isEmpty()) return true
-        if (hdr.contains(t)) return true
-        if (hdr.length >= 5 && t.contains(hdr)) return true
-        var n = 0
-        while (n < hdr.length && n < t.length && hdr[n] == t[n]) n++
-        if (n >= minOf(6, t.length)) return true
-        // Belum cocok: OCR bisa salah baca (l/I/1, O/0) atau judul tertutup. Cari username di area atas yang lebih luas.
+        if (hdr.isNotEmpty()) {
+            if (hdr.contains(t)) return true
+            if (hdr.length >= 5 && t.contains(hdr)) return true
+            var n = 0
+            while (n < hdr.length && n < t.length && hdr[n] == t[n]) n++
+            if (n >= minOf(6, t.length)) return true
+        }
+        // Cari username di area atas yang lebih luas (OCR judul sering potong)
         val wide = lines
-            .filter { it.rect.centerY() in (h * 0.03).toInt()..(h * 0.50).toInt() }
-            .joinToString("") { it.norm }
-            .filter { it.isLetterOrDigit() }
-        if (fuzzyContains(wide, t)) return true
-        // Terakhir: teks asli aplikasi lewat pohon aksesibilitas (tidak bergantung pada OCR)
-        return nodesContainTarget(t)
+            .filter { it.rect.centerY() in (h * 0.02).toInt()..(h * 0.45).toInt() }
+            .joinToString(" ") { it.norm }
+            .filter { it.isLetterOrDigit() || it == ' ' }
+        if (fuzzyContains(wide.filter { it.isLetterOrDigit() }, t)) return true
+        // Teks asli aplikasi lewat pohon aksesibilitas
+        if (nodesContainTarget(t)) return true
+        return false
     }
 
     /** Teks judul profil (huruf/angka saja): Instagram = baris atas, TikTok = baris @username. */
