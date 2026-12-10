@@ -595,6 +595,38 @@ class AutomationService : AccessibilityService() {
 
     // ---------------------------------------------------------------- Filter "Jenis" = Follow, dan tarik saldo otomatis
 
+    /**
+     * Sheet "Jenis tugas" terbuka: pilih "Follow". Dulu sheet ini dijaga oleh selectPlatformTab (return true terus),
+     * sehingga ensureFollowFilter yang seharusnya memilih Follow tidak pernah dipanggil -> bot macet selamanya.
+     * Sekarang sheet ditangani langsung di sini, dan kalau tidak bisa dipilih bot refresh (tidak macet).
+     * true = tick ini dipakai untuk sheet.
+     */
+    private fun handleFilterSheet(lines: List<OcrLine>, now: Long): Boolean {
+        val title = lines.firstOrNull { it.norm == "jenis tugas" }
+        val opt = lines.filter {
+            (it.norm == "follow" || it.norm.startsWith("follow ")) &&
+                (title == null || it.rect.centerY() > title.rect.centerY())
+        }.minByOrNull { it.rect.centerY() }
+        if (opt != null && filterTaps < 4) {
+            if (now - lastFilterTapAt < 2500) {
+                setStatus("Menunggu pilihan Follow diproses…")
+                return true
+            }
+            tap(opt.rect)
+            filterTaps++
+            lastFilterTapAt = now
+            tabTaps = 0
+            tabTapsFor = null
+            setStatus("Memilih jenis tugas: Follow ($filterTaps/4)")
+            return true
+        }
+        setStatus("Sheet Jenis tugas terbuka, opsi Follow belum bisa dipilih…")
+        if (markStall(now, "Sheet Jenis tugas macet")) {
+            filterTaps = 4   // jangan buka sheet lagi (cegah loop); bot jalan dengan daftar Semua jenis
+        }
+        return true
+    }
+
     /** Pilih jenis tugas "Follow" di daftar tugas (supaya daftar hanya berisi tugas follow dan tidak terpotong).
      *  Hanya dipanggil SETELAH tab platform sudah benar, supaya tidak bentrok dengan klik logo. */
     private fun ensureFollowFilter(lines: List<OcrLine>, now: Long): Boolean {
@@ -2066,6 +2098,9 @@ class AutomationService : AccessibilityService() {
                 }
                 // 4. Urutan wajib: (a) tab/logo platform dulu, (b) baru filter jenis Follow, (c) ambil tugas.
                 // Jangan campur: bentrok logo vs jenis misi bikin tabTaps 3/3 lalu bot mengira misi habis.
+                if (!turboSite && lines.any { it.norm == "jenis tugas" || it.norm == "semua jenis" } &&
+                    handleFilterSheet(lines, now)
+                ) return
                 if (!turboSite && selectPlatformTab(lines, now, want)) return
                 if (!turboSite && ensureFollowFilter(lines, now)) return
                 // 5. Baru ambil tugas baru
@@ -2319,6 +2354,7 @@ class AutomationService : AccessibilityService() {
         waitingAll = false
         resumeTaps = 0
         stallSince = 0L
+        if (filterTaps < 4) filterTaps = 0   // halaman baru -> filter Follow boleh dipilih lagi (4 = menyerah)
         lastRefreshAt = now
         pageLoadUntil = now + pageLoadWait()
         setStatus("$msg → refresh halaman…")
