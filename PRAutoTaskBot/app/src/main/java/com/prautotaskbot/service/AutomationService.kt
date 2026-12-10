@@ -433,8 +433,6 @@ class AutomationService : AccessibilityService() {
                         it.norm.contains("tugas saya") || it.norm.contains("jeda untuk menjaga") ||
                         it.norm.contains("tugas sedang dikerjakan") || it.norm.contains("batalkan tugas") ||
                         it.norm.contains("buka postingan") || it.norm.contains("pilih tempat bekerja") ||
-                        it.norm.contains("masih memiliki tugas") || it.norm.contains("buka tugas tersebut") ||
-                        it.norm.contains("sedang dikerjakan") ||
                         // Sheet filter "Jenis tugas" (Semua jenis / Follow / Komentar...) menutupi daftar: tetap halaman Tugas
                         it.norm == "jenis tugas" || Regex("^\\d+ tugas").containsMatchIn(it.norm)
                 }
@@ -794,7 +792,8 @@ class AutomationService : AccessibilityService() {
     }
 
     private fun stopAll() {
-        forceShieldOff()
+        pocketMode = false
+        setShieldTouchable(false)
         try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
         ScreenCaptureService.stop(this)
         loopJob?.cancel()
@@ -812,22 +811,6 @@ class AutomationService : AccessibilityService() {
     // ---------------------------------------------------------------- UI
 
     private fun showOverlay() {
-        // Pastikan HANYA satu bubble: buang overlay & shield lama dulu (service reconnect / hot-reload)
-        overlay?.let {
-            try { windowManager?.removeView(it) } catch (_: Exception) {}
-        }
-        overlay = null
-        toggleView = null
-        pocketView = null
-        statusView = null
-        overlayParams = null
-        shieldView?.let {
-            try { windowManager?.removeView(it) } catch (_: Exception) {}
-        }
-        shieldView = null
-        shieldParams = null
-        pocketMode = false
-
         val toggle = TextView(this).apply {
             textSize = 15f
             setTextColor(Color.WHITE)
@@ -869,13 +852,14 @@ class AutomationService : AccessibilityService() {
             y = 120
         }
         overlayParams = params
-        // Seluruh kotak bisa digeser (bukan cuma teks AUTO / status)
-        attachDrag(box, params) {
-            if (pocketMode) setStatus("🔒 Mode saku ON: tahan tombol SAKU 1,5 detik atau tekan tombol power")
-            else toggleEnabled()
+        attachDrag(toggle, params) {   // ketuk = ON/OFF, geser = pindahkan bubble
+            if (pocketMode) {
+                setStatus("🔒 Mode saku ON: tahan tombol SAKU 1,5 detik atau tekan tombol power")
+                bringBubbleToFront()
+            } else toggleEnabled()
         }
-        // Tombol SAKU: long-press unlock, jangan digeser lewat listener ini
         attachPocketTouch(pocket)
+        attachDrag(status, params, null)                 // teks status juga bisa dipakai menggeser
         addShield()   // lapisan anti sentuh dipasang SEBELUM bubble supaya bubble tetap di atasnya
         try {
             windowManager?.addView(box, params)
@@ -927,43 +911,12 @@ class AutomationService : AccessibilityService() {
             Toast.makeText(this, "Mode saku tidak bisa dipasang di HP ini", Toast.LENGTH_LONG).show()
             return
         }
-        // Selalu batalkan restore yang tertunda dulu — kalau tidak, callback lama bisa
-        // mengunci lagi setelah user baru saja membuka kunci.
-        uiHandler.removeCallbacks(shieldRestore)
         pocketMode = on
-        if (on) {
-            setShieldTouchable(true)
-            bringBubbleToFront()
-            // Pastikan bubble di atas shield (beberapa ROM mengacaukan z-order)
-            uiHandler.post { bringBubbleToFront() }
-            setStatus("🔒 Mode saku ON: layar terkunci. Buka: tahan tombol SAKU 1,5 detik, atau tekan tombol power")
-        } else {
-            // Lepas kunci dengan tegas: flag NOT_TOUCHABLE harus terpasang, tanpa race
-            forceShieldOff()
-            setStatus("🔓 Mode saku OFF")
-        }
-        refreshUi()
-    }
-
-    /** Paksa lapisan anti-sentuh tembus (Mode Saku OFF). Dipanggil saat unlock supaya
-     *  tidak ada sisa state yang membuat HP tidak bisa disentuh. */
-    private fun forceShieldOff() {
         uiHandler.removeCallbacks(shieldRestore)
-        pocketMode = false
-        val p = shieldParams
-        val v = shieldView
-        if (p != null && v != null) {
-            val f = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            p.flags = p.flags or f
-            try { windowManager?.updateViewLayout(v, p) } catch (_: Exception) {}
-        }
-        // Ulangi sebentar lagi: beberapa device butuh updateViewLayout 2x setelah gesture
-        uiHandler.postDelayed({
-            val p2 = shieldParams ?: return@postDelayed
-            val v2 = shieldView ?: return@postDelayed
-            p2.flags = p2.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            try { windowManager?.updateViewLayout(v2, p2) } catch (_: Exception) {}
-        }, 200)
+        setShieldTouchable(on)
+        // Selalu pasang ulang bubble di atas shield, baik ON maupun OFF, supaya tombol SAKU selalu bisa disentuh
+        bringBubbleToFront()
+        setStatus(if (on) "🔒 Mode saku ON: layar terkunci. Buka: tahan tombol SAKU 1,5 detik, atau tekan tombol power" else "🔓 Mode saku OFF")
     }
 
     /** Pasang ulang bubble supaya pasti berada di atas lapisan anti sentuh (tombol SAKU harus selalu bisa dipencet). */
@@ -980,59 +933,57 @@ class AutomationService : AccessibilityService() {
     // Jalan keluar utama: tombol power (layar mati) SELALU membuka kunci saku.
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (pocketMode) {
-                forceShieldOff()
-                setPocketMode(false)
-            }
+            if (pocketMode) setPocketMode(false)
         }
     }
 
-    /** Ketuk tombol SAKU = kunci. Saat terkunci, TAHAN 1,5 detik untuk membuka
-     *  (ketukan singkat tidak membuka — mencegah buka tidak sengaja). */
+    /** Ketuk tombol SAKU = kunci. Saat terkunci, TAHAN ~1,5 detik untuk membuka (ketukan tidak sengaja tidak membuka).
+     *  Long-click listener + fallback timer supaya unlock tetap jalan walau event sentuh terputus di beberapa HP. */
     private fun attachPocketTouch(v: View) {
         var unlockRun: Runnable? = null
         var unlockedByHold = false
-        var downAt = 0L
+        v.isLongClickable = true
+        v.setOnLongClickListener {
+            if (pocketMode) {
+                unlockedByHold = true
+                unlockRun?.let { uiHandler.removeCallbacks(it) }
+                unlockRun = null
+                setPocketMode(false)
+                true
+            } else {
+                false
+            }
+        }
         v.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
                     unlockedByHold = false
-                    downAt = System.currentTimeMillis()
                     if (pocketMode) {
-                        // Saat user menyentuh tombol SAKU, jangan biarkan gesture-bot
-                        // mengunci ulang shield di tengah hold.
-                        uiHandler.removeCallbacks(shieldRestore)
+                        // Cadangan: timer tetap jalan meski long-click system gagal / view kehilangan fokus
                         val r = Runnable {
-                            unlockedByHold = true
-                            forceShieldOff()
-                            setPocketMode(false)
-                            Toast.makeText(this, "Mode saku OFF", Toast.LENGTH_SHORT).show()
+                            if (pocketMode && !unlockedByHold) {
+                                unlockedByHold = true
+                                setPocketMode(false)
+                            }
                         }
                         unlockRun = r
                         uiHandler.postDelayed(r, POCKET_UNLOCK_MS)
+                        // Pastikan bubble di atas shield selama usaha unlock
+                        bringBubbleToFront()
                     }
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
                     unlockRun?.let { uiHandler.removeCallbacks(it) }
                     unlockRun = null
-                    val held = System.currentTimeMillis() - downAt
-                    if (pocketMode) {
-                        // Hold hampir cukup tapi lepas sedikit terlalu cepat: tetap buka
-                        // kalau sudah > 1 detik (lebih toleran dari sebelumnya).
-                        if (!unlockedByHold && held >= 1000L) {
-                            unlockedByHold = true
-                            forceShieldOff()
-                            setPocketMode(false)
-                            Toast.makeText(this, "Mode saku OFF", Toast.LENGTH_SHORT).show()
-                        } else if (!unlockedByHold) {
-                            // Hold gagal: pastikan shield tetap mengunci (bukan semi-lepas)
-                            setShieldTouchable(true)
-                            bringBubbleToFront()
-                        }
-                    } else if (!unlockedByHold && e.action == MotionEvent.ACTION_UP) {
+                    if (!pocketMode && !unlockedByHold) {
                         if (enabled) setPocketMode(true) else setStatus("Nyalakan AUTO dulu, baru kunci saku")
                     }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    unlockRun?.let { uiHandler.removeCallbacks(it) }
+                    unlockRun = null
                     true
                 }
                 else -> true
@@ -1045,30 +996,25 @@ class AutomationService : AccessibilityService() {
         if (!pocketMode || shieldView == null) return dispatchGesture(g, null, null)
         uiHandler.removeCallbacks(shieldRestore)
         setShieldTouchable(false)
-        // Restore HANYA jika pocketMode masih true (user mungkin sudah unlock di tengah gesture)
-        val safeRestore = Runnable {
-            if (pocketMode) setShieldTouchable(true)
-        }
         uiHandler.postDelayed({
-            if (!pocketMode) return@postDelayed   // sudah dibuka user — jangan kunci lagi
             val cb = object : AccessibilityService.GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                    uiHandler.removeCallbacks(safeRestore)
-                    if (pocketMode) uiHandler.postDelayed(safeRestore, 80)
+                    uiHandler.removeCallbacks(shieldRestore)
+                    uiHandler.postDelayed(shieldRestore, 80)
                 }
 
                 override fun onCancelled(gestureDescription: GestureDescription?) {
-                    uiHandler.removeCallbacks(safeRestore)
-                    if (pocketMode) uiHandler.post(safeRestore)
+                    uiHandler.removeCallbacks(shieldRestore)
+                    uiHandler.post(shieldRestore)
                 }
             }
             if (!dispatchGesture(g, cb, null)) {
-                uiHandler.removeCallbacks(safeRestore)
-                if (pocketMode) uiHandler.post(safeRestore)
+                uiHandler.removeCallbacks(shieldRestore)
+                uiHandler.post(shieldRestore)
             }
         }, 120)
-        uiHandler.removeCallbacks(safeRestore)
-        uiHandler.postDelayed(safeRestore, 2500)   // pengaman: kunci kembali HANYA jika masih ON
+        uiHandler.removeCallbacks(shieldRestore)
+        uiHandler.postDelayed(shieldRestore, 2500)   // pengaman: kunci pasti kembali walau callback tidak datang
         return true
     }
 
@@ -1179,7 +1125,9 @@ class AutomationService : AccessibilityService() {
             setBackgroundColor(if (enabled) 0xEE2E7D32.toInt() else 0xEEC62828.toInt())
         }
         if (pocketMode && !enabled) {   // bot mati -> kunci tidak ada gunanya, langsung lepas
-            forceShieldOff()
+            pocketMode = false
+            uiHandler.removeCallbacks(shieldRestore)
+            setShieldTouchable(false)
         }
         pocketView?.apply {
             text = if (pocketMode) "🔒 SAKU: ON (tahan 1,5 dtk / tombol power = buka)" else "🔓 SAKU: OFF (ketuk = kunci)"
@@ -1265,8 +1213,6 @@ class AutomationService : AccessibilityService() {
                 it.norm.contains("tugas saya") || it.norm.contains("jeda untuk menjaga") ||
                 it.norm.contains("tugas sedang dikerjakan") || it.norm.contains("batalkan tugas") ||
                 it.norm.contains("buka postingan") || it.norm.contains("pilih tempat bekerja") ||
-                it.norm.contains("masih memiliki tugas") || it.norm.contains("buka tugas tersebut") ||
-                it.norm.contains("sedang dikerjakan") ||
                 it.norm == "jenis tugas" || Regex("^\\d+ tugas").containsMatchIn(it.norm)
         }
         if (looksPr) {
@@ -1489,28 +1435,16 @@ class AutomationService : AccessibilityService() {
             fromNodes = followRect != null || followingRect != null
         }
         if (platform == Platform.INSTAGRAM && !fromNodes) {
-            // KEAMANAN: tolak "mengikuti" dari baris statistik ("3 mengikuti" / "436 pengikut").
-            // Terima tombol "Mengikuti"/"Diminta" kalau:
-            //  (a) sejajar "Kirim pesan" (layout 2 tombol), ATAU
-            //  (b) layout 1 tombol: baris pendek tanpa angka, di zona tombol aksi profil
-            //      (di bawah header, di atas grid postingan) — banyak profil cuma punya 1 tombol.
+            // KEAMANAN: tulisan "Mengikuti"/"Diminta" hanya dipercaya kalau
+            //  (a) satu baris dengan tombol "Kirim pesan", atau
+            //  (b) baris statistik (postingan/pengikut) terlihat jelas di atasnya DAN barisnya pendek (tombol satu bar penuh).
+            // Kalau baris statistik tertutup, tulisan "mengikuti" di statistik bisa tertukar dengan tombol, jadi ditolak.
             val fr = followingRect
             if (fr != null) {
-                val alignedMsg = anchorYs.any { abs(it - fr.centerY()) < 70 }
                 val candLine = zoneLines.firstOrNull { it.rect.contains(fr.centerX(), fr.centerY()) }
-                    ?: zoneLines.minByOrNull { abs(it.rect.centerY() - fr.centerY()) }
-                val hasDigitNear = candLine != null && (
-                    candLine.words.any { w -> w.raw.any { it.isDigit() } || w.norm.any { it.isDigit() } } ||
-                        candLine.norm.any { it.isDigit() }
-                )
-                // Zona tombol aksi: di bawah judul/statistik, bukan di grid
-                val inActionZone = fr.centerY() in (h * 0.12f).toInt()..(h * 0.42f).toInt()
-                val shortBtn = candLine != null && candLine.words.size <= 3 &&
-                    candLine.norm.length in 5..24
-                val singleBtnOk = inActionZone && shortBtn && !hasDigitNear
-                if (hasDigitNear || !(alignedMsg || singleBtnOk)) {
-                    followingRect = null
-                }
+                val short = candLine != null && candLine.words.size <= 3
+                val aligned = anchorYs.any { abs(it - fr.centerY()) < 70 }
+                if (!(aligned || (statFound && short))) followingRect = null
             }
         }
         if (platform == Platform.TIKTOK && followingRect == null && followRect == null &&
@@ -1538,10 +1472,8 @@ class AutomationService : AccessibilityService() {
             // Yang menentukan adalah LINK di misi, bukan username yang tertulis (bisa username lama, mis.
             // @transikasi padahal profilnya @transitira). Link selalu membuka akun yang benar, jadi terima
             // profil BARU (beda dari profil terakhir yang dikerjakan) yang sudah stabil sebentar.
-            // Hanya terima profil "beda nama" kalau username target tetap ketemu di halaman
-            // (link benar, judul OCR beda). Kalau target tidak ketemu sama sekali → jangan anggap onTarget.
             if (sameHdr(hdrNow, mismatchHdr)) {
-                if (now - mismatchSince >= MISMATCH_ACCEPT_MS && nodesContainTarget(targetUser ?: "")) {
+                if (now - mismatchSince >= MISMATCH_ACCEPT_MS) {
                     acceptedProfileHdr = hdrNow
                     onTarget = true
                     setStatus("Profil dari link dibuka (nama beda dari @${targetUser ?: "?"}), lanjut")
@@ -1557,22 +1489,28 @@ class AutomationService : AccessibilityService() {
         when (phase) {
             Phase.IN_INSTAGRAM -> {
                 if (!onTarget) {
-                    if (now - phaseSince > profileTimeoutMs()) {
+                    // Kalau terlihat "Mengikuti" tapi profil BUKAN target, jangan anggap sukses — ini sumber bug follow palsu
+                    if (followingRect != null) {
+                        setStatus("Profil @${targetUser ?: "?"} belum cocok (terlihat akun lain yang sudah diikuti), buka ulang…")
+                        if (now - phaseSince > 4000) {
+                            retryProfile(now, "Profil bukan target (mengikuti akun lain)")
+                        }
+                    } else if (now - phaseSince > profileTimeoutMs()) {
                         retryProfile(now, "Profil bukan target")
                     } else {
                         setStatus("Menunggu profil @${targetUser ?: "?"}…")
                     }
                 } else if (followingRect != null) {
-                    // KEAMANAN: harus terlihat 3 kali berturut-turut + onTarget sudah strict
+                    // KEAMANAN: harus terlihat 3 kali berturut-turut + profil cocok target sebelum percaya "sudah mengikuti"
                     followSeenTicks++
                     if (followSeenTicks < 3) {
-                        setStatus("Memastikan sudah mengikuti ($followSeenTicks/3)…")
+                        setStatus("Memastikan sudah mengikuti @${targetUser ?: "?"}… ($followSeenTicks/3)")
                         return
                     }
                     followSeenTicks = 0
                     verifiedFollow = true
                     lastProfileHdr = hdrNow
-                    returnToBrowser(now, "Sudah mengikuti")
+                    returnToBrowser(now, "Sudah mengikuti @${targetUser ?: "?"}")
                 } else if (followRect != null) {
                     if (platform == Platform.INSTAGRAM) {
                         // Khusus Instagram: jeda 2-3 detik dulu sebelum menekan Ikuti
@@ -1596,7 +1534,7 @@ class AutomationService : AccessibilityService() {
                     phase = Phase.IG_CLICKED
                     phaseSince = now
                     igRetries = 0
-                    setStatus("Menekan tombol Ikuti…")
+                    setStatus("Menekan tombol Ikuti @${targetUser ?: "?"}…")
                 } else if (now - phaseSince > profileTimeoutMs()) {
                     retryProfile(now, "Tombol Ikuti tidak ketemu")
                 } else {
@@ -1604,29 +1542,30 @@ class AutomationService : AccessibilityService() {
                 }
             }
             Phase.IG_CLICKED -> {
-                if (onTarget && followingOk && followingRect != null) {
-                    // Harus stabil 3 tick juga setelah menekan Ikuti (hindari false positive 1 frame)
+                if (onTarget && followingOk) {
+                    // Tambahan verifikasi: harus cocok target, jangan percaya "Mengikuti" di profil salah
                     followSeenTicks++
-                    if (followSeenTicks < 3) {
-                        setStatus("Memastikan follow berhasil ($followSeenTicks/3)…")
+                    if (followSeenTicks < 2) {
+                        setStatus("Memverifikasi follow @${targetUser ?: "?"}…")
                         return
                     }
                     followSeenTicks = 0
                     verifiedFollow = true
                     lastProfileHdr = hdrNow
-                    returnToBrowser(now, "Berhasil mengikuti")
-                } else if (now - phaseSince > 4000) {
-                    followSeenTicks = 0
+                    returnToBrowser(now, "Berhasil mengikuti @${targetUser ?: "?"}")
+                } else if (!onTarget && followingRect != null) {
+                    // Mendarat di profil lain yang sudah diikuti — buka ulang link target
+                    setStatus("Mendarat di profil salah, membuka ulang @${targetUser ?: "?"}…")
+                    retryProfile(now, "Profil salah setelah Ikuti")
+                } else if (now - phaseSince > 3500) {
                     if (onTarget && followRect != null && igRetries < 2) {
                         igRetries++
                         tap(followRect)
                         phaseSince = now
-                        setStatus("Ikuti belum berubah, tekan lagi ($igRetries/2)…")
+                        setStatus("Ikuti belum berubah, menekan ulang ($igRetries/2)…")
                     } else {
                         retryProfile(now, "Ikuti belum berhasil")
                     }
-                } else {
-                    setStatus("Menunggu tombol berubah jadi Mengikuti…")
                 }
             }
             Phase.RETURNING -> {
@@ -1639,29 +1578,25 @@ class AutomationService : AccessibilityService() {
         }
     }
 
-    /** Cocokkan nama akun di profil (Instagram: judul; TikTok: baris @username) dengan akun target.
-     *  PENTING: judul kosong / tidak terbaca = BELUM yakin (return false), jangan menganggap sudah di profil benar.
-     *  False "onTarget" = bot mengira sudah follow padahal di profil orang lain → akun PR dibatasi. */
+    /** Cocokkan nama akun di profil (Instagram: judul; TikTok: baris @username) dengan akun target. */
     private fun headerMatchesTarget(lines: List<OcrLine>, h: Int, platform: Platform): Boolean {
-        val t = targetUser?.filter { it.isLetterOrDigit() } ?: return false
-        if (t.length < 3) return false
+        val t = targetUser?.filter { it.isLetterOrDigit() } ?: return true
+        if (t.length < 3) return true
         val hdr = profileHeader(lines, h, platform)
-        if (hdr.isNotEmpty()) {
-            if (hdr.contains(t)) return true
-            if (hdr.length >= 5 && t.contains(hdr)) return true
-            var n = 0
-            while (n < hdr.length && n < t.length && hdr[n] == t[n]) n++
-            if (n >= minOf(6, t.length)) return true
-        }
-        // Cari username di area atas yang lebih luas (OCR judul sering potong)
+        if (hdr.isEmpty()) return true
+        if (hdr.contains(t)) return true
+        if (hdr.length >= 5 && t.contains(hdr)) return true
+        var n = 0
+        while (n < hdr.length && n < t.length && hdr[n] == t[n]) n++
+        if (n >= minOf(6, t.length)) return true
+        // Belum cocok: OCR bisa salah baca (l/I/1, O/0) atau judul tertutup. Cari username di area atas yang lebih luas.
         val wide = lines
-            .filter { it.rect.centerY() in (h * 0.02).toInt()..(h * 0.45).toInt() }
-            .joinToString(" ") { it.norm }
-            .filter { it.isLetterOrDigit() || it == ' ' }
-        if (fuzzyContains(wide.filter { it.isLetterOrDigit() }, t)) return true
-        // Teks asli aplikasi lewat pohon aksesibilitas
-        if (nodesContainTarget(t)) return true
-        return false
+            .filter { it.rect.centerY() in (h * 0.03).toInt()..(h * 0.50).toInt() }
+            .joinToString("") { it.norm }
+            .filter { it.isLetterOrDigit() }
+        if (fuzzyContains(wide, t)) return true
+        // Terakhir: teks asli aplikasi lewat pohon aksesibilitas (tidak bergantung pada OCR)
+        return nodesContainTarget(t)
     }
 
     /** Teks judul profil (huruf/angka saja): Instagram = baris atas, TikTok = baris @username. */
@@ -1860,11 +1795,6 @@ class AutomationService : AccessibilityService() {
     private fun handlePr(lines: List<OcrLine>, now: Long) {
         if (turboSite && turboUrl == null) learnTurboUrl()
         if (!turboSite && handleWallet(lines, now)) return
-        // PRIORITAS UTAMA — dicek SEBELUM deteksi modal/Mulai.
-        // Dialog "Anda masih memiliki tugas lain…" muncul di atas modal misi baru,
-        // jadi kalau dicek hanya di cabang !modalOpen, bot terus menekan Mulai dan stuck.
-        // Banner "Tugas sedang dikerjakan" juga harus menang dari pencarian misi baru.
-        if (resumeInProgress(lines, now)) return
         val check = lines.firstOrNull { it.norm.contains("periksa follow saya") }
         val reviewed = lines.any { it.norm.contains("ditinjau") }
         val confirmMark = lines.any { it.norm.contains("konfirmasi follow anda") }
@@ -1925,6 +1855,10 @@ class AutomationService : AccessibilityService() {
         }
         shotSeenTicks = 0
 
+        // Prioritas mutlak: kalau situs bilang masih ada tugas yang sedang dikerjakan, atau banner Lanjutkan,
+        // jangan tekan Mulai / jangan cari misi baru. Kerjakan yang sudah jalan dulu.
+        if (resumeInProgress(lines, now)) return
+
         if (check == null && startBtn != null) {
             if (!canStartNew(now)) return
             if (turboSite && lines.any { it.norm.contains("unggah bukti") }) {
@@ -1951,7 +1885,8 @@ class AutomationService : AccessibilityService() {
         if (!modalOpen) {
             if (phase == Phase.LIST) {
                 val h = viewH()
-                // 1. Banner "Tugas sedang dikerjakan" / konflik misi sudah diurus di atas (awal handlePr)
+                // 1. Ada "Tugas sedang dikerjakan": kerjakan yang itu dulu (prioritas utama)
+                if (resumeInProgress(lines, now)) return
                 // 2. Banner jeda dari situs (batas 50 misi): tandai platform itu, tambah jeda 5-10 menit
                 val pause = findSitePause(lines, shownPlatform(lines, h))
                 if (pause != null && now >= (blockedUntil[pause.first] ?: 0L)) {
@@ -2477,93 +2412,64 @@ class AutomationService : AccessibilityService() {
         return true
     }
 
-    /** Banner "Tugas sedang dikerjakan" + tombol Lanjutkan, ATAU dialog konflik
-     *  "Anda masih memiliki tugas lain… / Buka tugas tersebut": dahulukan tugas itu.
-     *  true = sedang diurus (jangan cari misi baru). */
+    /** Banner "Tugas sedang dikerjakan" + tombol Lanjutkan, ATAU peringatan situs "masih memiliki tugas lain":
+     *  selalu dahulukan tugas yang sudah berjalan. true = sedang diurus (jangan cari misi baru). */
     private fun resumeInProgress(lines: List<OcrLine>, now: Long): Boolean {
-        // Dialog konflik: bot sempat buka misi baru padahal masih ada yang dikerjakan.
-        // Tombol "Buka tugas tersebut" = satu-satunya jalan kembali ke misi yang benar.
-        val conflict = lines.firstOrNull {
-            it.norm.contains("masih memiliki tugas") ||
-                it.norm.contains("tugas lain yang sedang") ||
-                (it.norm.contains("selesaikan tugas") && it.norm.contains("atau batalkan"))
+        // 1) Peringatan situs saat mencoba mulai misi baru sementara masih ada yang berjalan
+        val warn = lines.firstOrNull {
+            it.norm.contains("masih memiliki tugas") || it.norm.contains("tugas lain yang sedang") ||
+                it.norm.contains("selesaikan tugas") && it.norm.contains("dikerjakan")
         }
-        if (conflict != null) {
-            val openBtn = lines
-                .filter {
-                    it.norm.contains("buka tugas tersebut") ||
-                        it.norm.contains("buka tugas") ||
-                        (it.norm.contains("buka") && it.norm.contains("tugas"))
-                }
-                .minByOrNull { abs(it.rect.centerY() - conflict.rect.centerY()) }
-                ?: lines.firstOrNull { it.norm.contains("buka tugas tersebut") }
+        if (warn != null) {
+            val openBtn = lines.firstOrNull {
+                it.norm.contains("buka tugas tersebut") || it.norm.contains("buka tugas") ||
+                    (it.norm.contains("buka") && it.norm.contains("tugas"))
+            }
             if (!canStartNew(now)) return true
             if (now - lastResumeAt < 2500) {
-                setStatus("Masih ada misi aktif — membuka tugas yang sedang dikerjakan…")
+                setStatus("Ada tugas lain yang sedang dikerjakan, membuka tugas itu…")
                 return true
             }
             if (resumeTaps >= 5) {
                 resumeTaps = 0
-                // Tombol dialog tidak merespons: tutup modal baru (batalkan) lalu refresh
-                lines.firstOrNull { it.norm.contains("batalkan tugas") }?.let { tap(it.rect) }
-                doRefresh(now, "Konflik misi: tombol Buka tugas tidak merespons")
+                doRefresh(now, "Tombol buka tugas yang sedang dikerjakan tidak merespons")
                 return true
             }
             resumeTaps++
             lastResumeAt = now
             if (openBtn != null) {
                 tap(openBtn.rect)
-                setStatus("Konflik misi — membuka tugas yang sedang dikerjakan ($resumeTaps/5)…")
+                setStatus("Membuka tugas yang sedang dikerjakan ($resumeTaps/5)…")
             } else {
-                // Fallback: tutup modal baru lalu biar banner "Tugas sedang dikerjakan" muncul
-                lines.firstOrNull { it.norm.contains("batalkan tugas") }?.let { tap(it.rect) }
-                    ?: performGlobalAction(GLOBAL_ACTION_BACK)
-                setStatus("Konflik misi — menutup misi baru, kembali ke yang sedang dikerjakan…")
+                // fallback: coba Lanjutkan di banner kalau ada
+                val banner = lines.firstOrNull { it.norm.contains("tugas sedang dikerjakan") }
+                val btn = lines
+                    .filter { it.norm.contains("lanjutkan") }
+                    .minByOrNull { if (banner != null) abs(it.rect.centerY() - banner.rect.centerY()) else 0 }
+                if (btn != null) {
+                    tap(btn.rect)
+                    setStatus("Ada tugas sedang dikerjakan, dilanjutkan dulu ($resumeTaps/5)…")
+                } else {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    setStatus("Menutup peringatan tugas ganda…")
+                }
             }
             return true
         }
 
-        // Banner utama di daftar tugas (bukan lencana "Sedang dikerjakan" di dalam modal misi)
-        val banner = lines.firstOrNull {
-            it.norm.contains("tugas sedang dikerjakan") ||
-                // OCR memotong "Tugas" di depan: butuh "lanjutkan" di dekatnya supaya bukan lencana modal
-                (it.norm.contains("sedang dikerjakan") &&
-                    lines.any { l ->
-                        l.norm.contains("lanjutkan") &&
-                            abs(l.rect.centerY() - it.rect.centerY()) < 200
-                    })
-        }
-        // Cadangan ketat: tombol Lanjutkan hanya dianggap banner kalau ada teks "dikerjakan" di dekatnya
-        // (mencegah ketuk salah saat modal misi biasa terbuka)
-        val lanjutNearBanner = lines.filter { l ->
-            (l.norm == "lanjutkan" || l.norm.startsWith("lanjutkan")) &&
-                lines.any {
-                    (it.norm.contains("dikerjakan") || it.norm.contains("sedang dikerjakan") ||
-                        it.norm.contains("tugas sedang")) &&
-                        abs(it.rect.centerY() - l.rect.centerY()) < 200
-                }
-        }
-        if (banner == null && lanjutNearBanner.isEmpty()) return false
-
-        val refY = banner?.rect?.centerY()
-            ?: lanjutNearBanner.minByOrNull { it.rect.top }?.rect?.centerY()
-            ?: return false
+        // 2) Banner klasik "Tugas sedang dikerjakan" + Lanjutkan
+        val banner = lines.firstOrNull { it.norm.contains("tugas sedang dikerjakan") } ?: return false
         val btn = lines
-            .filter {
-                (it.norm.contains("lanjutkan") || it.norm == "lanjut") &&
-                    abs(it.rect.centerY() - refY) < 200
-            }
-            .minByOrNull { abs(it.rect.centerY() - refY) }
+            .filter { it.norm.contains("lanjutkan") && abs(it.rect.centerY() - banner.rect.centerY()) < 180 }
+            .minByOrNull { abs(it.rect.centerY() - banner.rect.centerY()) }
+            ?: lines.firstOrNull { it.norm.contains("lanjutkan") }
             ?: banner
-            ?: lanjutNearBanner.minByOrNull { it.rect.top }
-            ?: return false
-
         if (!canStartNew(now)) return true
         if (now - lastResumeAt < 3000) {
             setStatus("Menunggu tugas yang sedang dikerjakan terbuka…")
             return true
         }
-        if (resumeTaps >= 4) {
+        if (resumeTaps >= 5) {
             resumeTaps = 0
             doRefresh(now, "Tombol Lanjutkan tidak merespons")
             return true
@@ -2571,7 +2477,7 @@ class AutomationService : AccessibilityService() {
         resumeTaps++
         lastResumeAt = now
         tap(btn.rect)
-        setStatus("Ada tugas sedang dikerjakan, dilanjutkan dulu ($resumeTaps/4)…")
+        setStatus("Ada tugas sedang dikerjakan, dilanjutkan dulu ($resumeTaps/5)…")
         return true
     }
 
