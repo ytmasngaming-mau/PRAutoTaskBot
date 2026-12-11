@@ -2044,16 +2044,8 @@ class AutomationService : AccessibilityService() {
             return
         }
 
-        // Sheet galat "Tugas tidak dapat dimulai / Periksa koneksi internet" + tombol "Coba lagi":
-        // sebelumnya tidak dikenali sehingga bot terjebak "Halaman masih memuat" berpuluh menit.
-        val startErr = lines.any {
-            it.norm.contains("tidak dapat dimulai") || it.norm.contains("periksa koneksi internet")
-        }
-        if (startErr && check == null && startBtn == null) {
-            handleStartError(lines, now)
-            return
-        }
-        startErrTaps.remove(stateTag())
+        // Sheet galat "Tugas tidak dapat dimulai" + tombol "Coba lagi" (logika di fungsi terpisah)
+        if (handleStartError(lines, now, check == null && startBtn == null)) return
 
         // Satu misi selesai -> pasti refresh web (tidak tergantung ada/tidaknya tombol "Tugas berikutnya")
         if (refreshAfterDone) {
@@ -2194,4 +2186,11 @@ class AutomationService : AccessibilityService() {
                     )
                     return
                 }
-                if (wai
+                if (waitingAll) {
+                    waitingAll = false
+                    staleList.remove(want)
+                    doRefresh(now, "Jeda selesai")
+                    return
+                }
+                // Habis jeda: refresh dulu supaya daftar misi segar (misi siapa cepat dia dapat)
+                if (staleList.remove(want))
