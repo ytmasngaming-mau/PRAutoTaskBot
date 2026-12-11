@@ -14,7 +14,7 @@
     </style>
 
     <!-- Teks di tab Utama -->
-    <style name="Text.StepTitle">
+    <style name="Text.StepTitle" parent="">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_marginTop">22dp</item>
@@ -23,7 +23,7 @@
         <item name="android:textStyle">bold</item>
     </style>
 
-    <style name="Text.StepBody">
+    <style name="Text.StepBody" parent="">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_marginTop">6dp</item>
