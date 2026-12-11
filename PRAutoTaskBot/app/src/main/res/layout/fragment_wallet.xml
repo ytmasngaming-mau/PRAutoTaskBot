@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Dompet"
+            android:textColor="@color/primary"
+            android:textSize="24sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvSince"
+            style="@style/Text.StepWhy" />
+
+        <LinearLayout
+            android:id="@+id/walletList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="vertical" />
+
+        <TextView
+            style="@style/Text.StepWhy"
+            android:layout_marginTop="18dp"
+            android:layout_marginBottom="24dp"
+            android:text="Uang dihitung dari penarikan saldo yang berhasil dikonfirmasi bot, jadi angkanya naik saat bot menarik saldo (tiap 100 misi, kalau saldo sudah $0,20 atau lebih). Hari ini dihitung mulai jam 00.00." />
+
+    </LinearLayout>
+</ScrollView>
