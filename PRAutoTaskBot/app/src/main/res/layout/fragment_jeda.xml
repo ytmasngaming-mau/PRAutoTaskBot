@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Setelan"
+            android:textColor="@color/primary"
+            android:textSize="24sp"
+            android:textStyle="bold" />
+
+        <TextView
+            style="@style/Text.StepWhy"
+            android:text="Atur lama istirahat bot. Bot memilih lama istirahat secara acak di antara angka terkecil dan terbesar yang kamu pilih." />
+
+        <!-- JEDA 10 MISI -->
+        <TextView
+            style="@style/Text.StepTitle"
+            android:text="Istirahat tiap 10 misi" />
+
+        <TextView
+            style="@style/Text.StepWhy"
+            android:text="Dipakai setiap bot selesai 10 misi. Geser ujung kiri untuk waktu tercepat, ujung kanan untuk waktu terlama." />
+
+        <TextView
+            android:id="@+id/tvShortValue"
+            style="@style/Text.StepBody"
+            android:layout_marginTop="12dp"
+            android:textColor="@color/text_primary"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <com.google.android.material.slider.RangeSlider
+            android:id="@+id/sliderShort"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:valueFrom="1.0"
+            android:valueTo="15.0"
+            android:stepSize="0.5"
+            app:tickVisible="false" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Min 1 menit"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Maks 15 menit"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- JEDA 30 MISI -->
+        <TextView
+            style="@style/Text.StepTitle"
+            android:text="Istirahat tiap 30 misi" />
+
+        <TextView
+            style="@style/Text.StepWhy"
+            android:text="Istirahat yang lebih lama, dipakai setiap bot selesai 30, 60, 90 misi dan seterusnya (menggantikan istirahat 10 misi di saat itu)." />
+
+        <TextView
+            android:id="@+id/tvLongValue"
+            style="@style/Text.StepBody"
+            android:layout_marginTop="12dp"
+            android:textColor="@color/text_primary"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <com.google.android.material.slider.RangeSlider
+            android:id="@+id/sliderLong"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:valueFrom="2.0"
+            android:valueTo="30.0"
+            android:stepSize="0.5"
+            app:tickVisible="false" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Min 2 menit"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Maks 30 menit"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            style="@style/Text.StepWhy"
+            android:layout_marginTop="20dp"
+            android:text="Perubahan langsung tersimpan dan dipakai mulai istirahat berikutnya. Bot tidak perlu dimatikan. Istirahat yang terlalu pendek bisa membuat akun lebih cepat kena batas dari situs." />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnResetJeda"
+            style="@style/Button.Shortcut"
+            android:layout_marginBottom="24dp"
+            android:text="Kembalikan ke bawaan" />
+
+    </LinearLayout>
+</ScrollView>
