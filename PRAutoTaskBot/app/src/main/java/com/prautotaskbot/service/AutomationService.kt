@@ -43,6 +43,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.random.Random
+import com.prautotaskbot.data.stats.BotSettings
+import com.prautotaskbot.data.stats.BotStats
 
 /**
  * Bot otomatis tugas "Ikuti di TikTok" dan "Ikuti di Instagram" di PR.SOCIAL.
@@ -529,6 +531,7 @@ class AutomationService : AccessibilityService() {
     private var walletStepAt = 0L
     private var walletStartAt = 0L
     private var walletCheckNext = 100
+    private var lastWdBal = 0.0   // saldo terakhir yang terbaca sebelum tarik saldo (hanya untuk catatan Dompet)
     private var walletRetryAt = 0L
     private var rowSkip = 0   // berapa baris misi teratas yang dilewati (karena targetnya diblokir)
     private var filterTaps = 0
@@ -878,6 +881,7 @@ class AutomationService : AccessibilityService() {
                     return true
                 }
                 if (bal >= WITHDRAW_MIN) {
+                    lastWdBal = bal
                     setStatus("Saldo \$$bal, menarik saldo…")
                     walletStep = 3
                     walletStepAt = now
@@ -933,6 +937,7 @@ class AutomationService : AccessibilityService() {
                         tap(ok.rect)
                         // Catat waktu penarikan (tersimpan) supaya tidak pernah menarik dua kali berdekatan
                         statePrefs.edit().putLong("lastWithdraw_${stateTag()}", now).apply()
+                        BotStats.recordWithdraw(this, stateTag(), amt ?: lastWdBal)   // catatan untuk tab Dompet
                         setStatus("Penarikan dikonfirmasi")
                         walletStep = 6
                         walletStepAt = now
@@ -2385,6 +2390,7 @@ class AutomationService : AccessibilityService() {
 
     private fun onTaskDone(now: Long) {
         doneCount++
+        BotStats.recordTask(this, stateTag())   // catatan untuk tab Dompet
         if (winActive) progressAt[curTag] = now
         clearTargetFails(targetUser)
         val donePlatform = taskPlatform
@@ -2395,8 +2401,9 @@ class AutomationService : AccessibilityService() {
             // Khusus Instagram: tiap TASKS_PER_BREAK misi selesai, Instagram istirahat sebentar (TikTok tidak ikut jeda)
             // Tiap kelipatan LONG_BREAK_EVERY misi Instagram: istirahat lebih panjang
             val longBreak = igDone % LONG_BREAK_EVERY == 0
-            val ms = if (longBreak) Random.nextLong(LONG_BREAK_MIN_MS, LONG_BREAK_MAX_MS)
-            else Random.nextLong(BREAK_MIN_MS, BREAK_MAX_MS)
+            // Lama jeda bisa diatur di tab Setelan (bawaan: sama dengan BREAK_* / LONG_BREAK_* di bawah)
+            val ms = if (longBreak) BotSettings.randomLongBreakMs(this)
+            else BotSettings.randomShortBreakMs(this)
             blockedUntil[Platform.INSTAGRAM] = now + ms
             blockReason[Platform.INSTAGRAM] = if (longBreak) "istirahat panjang" else "istirahat singkat"
             staleList.add(Platform.INSTAGRAM)
