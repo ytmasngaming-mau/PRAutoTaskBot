@@ -328,6 +328,36 @@ class AutomationService : AccessibilityService() {
     private var curTargetLayer = 0
 
     private var curTag = ""
+    private val progressAt = mutableMapOf<String, Long>()   // kapan terakhir tiap layar menyelesaikan misi
+    private val healAt = mutableMapOf<String, Long>()       // kapan terakhir tiap layar direset otomatis
+    private val filterGiveUp = mutableSetOf<String>()       // layar yang filter "Follow"-nya menyerah (jangan buka sheet lagi)
+    private val loginSince = mutableMapOf<String, Long>()   // kapan halaman login mulai terlihat di tiap layar
+
+    /** Halaman login (mis. setelah refresh + jaringan lag, situs minta login lalu masuk sendiri). */
+    private fun looksLoginPage(lines: List<OcrLine>): Boolean = lines.any {
+        val n = it.norm
+        n == "masuk" || n == "login" || n == "log in" || n == "sign in" || n.startsWith("masuk ") ||
+            n.contains("kata sandi") || n.contains("password") || n.contains("masuk dengan") ||
+            n.contains("lanjutkan dengan") || n.contains("logging in") || n.contains("sedang masuk")
+    }
+
+    /**
+     * true = halaman login & masih dalam waktu tunggu: jangan di-refresh (refresh malah mengulang proses login).
+     * Setelah LOGIN_WAIT_MS tetap tidak pindah -> dianggap macet biasa (di-refresh).
+     */
+    private fun waitForLogin(lines: List<OcrLine>, now: Long): Boolean {
+        val key = stateTag()
+        if (!looksLoginPage(lines)) {
+            loginSince.remove(key)
+            return false
+        }
+        val since = loginSince.getOrPut(key) { now }
+        if (now - since < LOGIN_WAIT_MS) {
+            setStatus("Halaman login, menunggu masuk otomatis (${fmtDur(now - since)})…")
+            return true
+        }
+        return false
+    }
     private var curTargetPkg = ""
     private fun workerTag(): String = curTag
 
@@ -403,6 +433,20 @@ class AutomationService : AccessibilityService() {
                 setStatus("[${pair.tag}] Memuat ulang halaman…")
                 return
             }
+            // "Nyontek layar yang lancar": kalau layar ini lama tidak menyelesaikan misi, padahal layar lain
+            // masih jalan, layar ini direset ke keadaan bersih (fase awal, filter, halaman dimuat ulang) —
+            // keadaan yang sama dengan layar yang berjalan lancar.
+            val lastDone = progressAt.getOrPut(pair.tag) { now }
+            val otherActive = progressAt.any { it.key != pair.tag && now - it.value < STUCK_RESET_MS / 2 }
+            if (now - lastDone > STUCK_RESET_MS && otherActive && now - (healAt[pair.tag] ?: 0L) > STUCK_RESET_MS) {
+                healAt[pair.tag] = now
+                rowSkip = 0
+                filterTaps = 0
+                walletStep = 0
+                targetUser = null
+                doRefresh(now, "[${pair.tag}] Macet ${fmtDur(now - lastDone)} (layar lain jalan), direset")
+                return
+            }
             if (linkWatchdog(now)) return
             val bmp = captureBitmap()
             if (bmp == null) {
@@ -449,6 +493,8 @@ class AutomationService : AccessibilityService() {
                 }
                 if (looksPr) {
                     handlePr(pageLines, now)
+                } else if (waitForLogin(pageLines, now)) {
+                    // menunggu login otomatis, jangan refresh
                 } else {
                     setStatus("[${pair.tag}] Halaman Tugas tidak terlihat (OCR ${lines.size} baris)")
                     markStall(now, "Halaman Tugas tidak terlihat")
@@ -583,14 +629,31 @@ class AutomationService : AccessibilityService() {
         // Nama akun diambil PERSIS dari teks link di halaman (bukan hasil baca OCR) supaya tidak salah satu huruf pun.
         val exact = exactLinkUser(browserPkg ?: "")
         if (exact != null) targetUser = exact.lowercase()
-        val user = exact ?: targetUser ?: return
-        try {
-            val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/$user/"))
-                .setPackage(currentIgPkg)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(i)
-        } catch (_: Exception) {
+        val user = exact ?: targetUser
+        if (user == null) {
+            setStatus("[$curTag] Nama akun target tidak terbaca, link Instagram tidak dibuka")
+            return
         }
+        // Coba beberapa bentuk link, SEMUA dipaksa ke aplikasi pasangan ini (biasa / Lite), tidak pernah ke aplikasi lain.
+        val urls = listOf(
+            "https://www.instagram.com/$user/",
+            "instagram://user?username=$user",
+            "https://instagram.com/$user"
+        )
+        var lastErr: String? = null
+        for (u in urls) {
+            try {
+                val i = Intent(Intent.ACTION_VIEW, Uri.parse(u))
+                    .setPackage(currentIgPkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(i)
+                return
+            } catch (e: Exception) {
+                lastErr = e.javaClass.simpleName
+            }
+        }
+        // Semua bentuk gagal: JANGAN buka lewat aplikasi lain, beri tahu di bubble supaya kelihatan penyebabnya.
+        setStatus("[$curTag] Gagal membuka @$user di $currentIgPkg ($lastErr). Aplikasinya terpasang & login?")
     }
 
     // ---------------------------------------------------------------- Filter "Jenis" = Follow, dan tarik saldo otomatis
@@ -623,6 +686,7 @@ class AutomationService : AccessibilityService() {
         setStatus("Sheet Jenis tugas terbuka, opsi Follow belum bisa dipilih…")
         if (markStall(now, "Sheet Jenis tugas macet")) {
             filterTaps = 4   // jangan buka sheet lagi (cegah loop); bot jalan dengan daftar Semua jenis
+            filterGiveUp.add(stateTag())   // refreshPage() mengembalikan filterTaps ke 0, jadi menyerahnya dicatat terpisah
         }
         return true
     }
@@ -630,6 +694,7 @@ class AutomationService : AccessibilityService() {
     /** Pilih jenis tugas "Follow" di daftar tugas (supaya daftar hanya berisi tugas follow dan tidak terpotong).
      *  Hanya dipanggil SETELAH tab platform sudah benar, supaya tidak bentrok dengan klik logo. */
     private fun ensureFollowFilter(lines: List<OcrLine>, now: Long): Boolean {
+        if (stateTag() in filterGiveUp) return false
         if (filterTaps >= 4 || now - lastFilterTapAt < 2500) return false
         // Jendela pilihan "Jenis tugas" terbuka -> pilih "Follow"
         if (lines.any { it.norm == "jenis tugas" }) {
@@ -706,8 +771,8 @@ class AutomationService : AccessibilityService() {
     /**
      * withdrawn = true  -> penarikan sukses, cek berikutnya 100 misi lagi.
      * insufficient = true -> saldo belum cukup: cek lagi 10 misi kemudian (bukan error).
-     * keduanya false    -> gagal teknis (menu tidak ketemu, OCR gagal, dll): coba lagi 3 menit kemudian,
-     *                      BUKAN menunggu 10 misi lagi seperti sebelumnya.
+     * keduanya false    -> gagal teknis (menu tidak ketemu, OCR gagal, dll): coba lagi di jeda 10 misi berikutnya
+     *                      (cara lama).
      */
     private fun walletFinish(
         now: Long, withdrawn: Boolean, msg: String, insufficient: Boolean = false, pending: Boolean = false
@@ -720,11 +785,14 @@ class AutomationService : AccessibilityService() {
                 walletRetryAt = 0L
             }
             insufficient -> {
-                walletCheckNext = igDone + TASKS_PER_BREAK
+                walletCheckNext = (igDone / TASKS_PER_BREAK + 1) * TASKS_PER_BREAK   // di jeda 10 misi berikutnya
                 walletRetryAt = 0L
             }
             pending -> walletRetryAt = now + WALLET_PENDING_WAIT_MS   // ada penarikan belum cair: JANGAN tarik lagi, cek ulang lama
-            else -> walletRetryAt = now + WALLET_RETRY_MS
+            else -> {   // gagal teknis: coba lagi di jeda 10 misi berikutnya (bukan menit-menitan)
+                walletCheckNext = (igDone / TASKS_PER_BREAK + 1) * TASKS_PER_BREAK
+                walletRetryAt = 0L
+            }
         }
         persistProgress()
         doRefresh(now, msg)   // kembali ke daftar tugas
@@ -1259,6 +1327,10 @@ class AutomationService : AccessibilityService() {
             pageLoadUntil = 0L
             stallSince = 0L
             workers.clear()
+            progressAt.clear()
+            healAt.clear()
+            filterGiveUp.clear()
+            loginSince.clear()
             winRound = -1
             walletDue = false
             walletStep = 0
@@ -1370,6 +1442,8 @@ class AutomationService : AccessibilityService() {
         if (looksPr) {
             if (pkg != null) browserPkg = pkg
             handlePr(pageLines, now)
+        } else if (waitForLogin(pageLines, now)) {
+            // menunggu login otomatis, jangan refresh
         } else {
             setStatus("Halaman Tugas tidak terlihat (OCR ${lines.size} baris)")
             markStall(now, "Halaman Tugas tidak terlihat")
@@ -2307,19 +2381,20 @@ class AutomationService : AccessibilityService() {
 
     private fun onTaskDone(now: Long) {
         doneCount++
+        if (winActive) progressAt[curTag] = now
         clearTargetFails(targetUser)
         val donePlatform = taskPlatform
         resetTask()
         refreshAfterDone = true
         nextAllowedAt = now + Random.nextLong(3000, 5000)
         if (donePlatform == Platform.INSTAGRAM && ++igDone % TASKS_PER_BREAK == 0) {
-            // Khusus Instagram: tiap 10 misi selesai, Instagram istirahat 3-5 menit (TikTok tidak ikut jeda)
-            // Tiap kelipatan 30 misi Instagram: istirahat panjang 5-10 menit
+            // Khusus Instagram: tiap TASKS_PER_BREAK misi selesai, Instagram istirahat sebentar (TikTok tidak ikut jeda)
+            // Tiap kelipatan LONG_BREAK_EVERY misi Instagram: istirahat lebih panjang
             val longBreak = igDone % LONG_BREAK_EVERY == 0
             val ms = if (longBreak) Random.nextLong(LONG_BREAK_MIN_MS, LONG_BREAK_MAX_MS)
             else Random.nextLong(BREAK_MIN_MS, BREAK_MAX_MS)
             blockedUntil[Platform.INSTAGRAM] = now + ms
-            blockReason[Platform.INSTAGRAM] = if (longBreak) "istirahat tiap 30 misi" else "istirahat tiap 10 misi"
+            blockReason[Platform.INSTAGRAM] = if (longBreak) "istirahat panjang" else "istirahat singkat"
             staleList.add(Platform.INSTAGRAM)
             setStatus("☕ $igDone misi Instagram selesai. Instagram istirahat ${fmtDur(ms)}…")
             // Sudah 100 misi (per layar)? Selama jeda ini cek dompet; kalau saldo belum cukup, dicek lagi di jeda berikutnya
@@ -2915,29 +2990,30 @@ class AutomationService : AccessibilityService() {
         private const val WALLET_EVERY = 100          // cek dompet setelah tiap 100 misi (per layar)
         private const val POCKET_UNLOCK_MS = 1500L       // tahan tombol SAKU segini lama untuk buka kunci
         private const val WITHDRAW_MIN = 0.20         // tarik saldo kalau sudah minimal $0,20
+        private const val LOGIN_WAIT_MS = 90_000L               // halaman login: tunggu login otomatis sampai 90 detik sebelum refresh
+        private const val STUCK_RESET_MS = 1_200_000L            // layar 20 menit tanpa misi selesai (layar lain jalan) -> direset
         private const val WALLET_PENDING_WAIT_MS = 3_600_000L   // ada penarikan belum cair -> cek dompet lagi 1 jam kemudian
         private const val WITHDRAW_COOLDOWN_MS = 7_200_000L     // setelah menarik, minimal 2 jam sebelum boleh menarik lagi
-        private const val WALLET_RETRY_MS = 180_000L     // cek dompet gagal teknis -> coba lagi 3 menit kemudian
         private const val MAX_TARGET_FAILS = 2           // misi dibatalkan karena gagal sebanyak ini -> akun target diblokir
         private const val TARGET_BLOCK_MS = 86_400_000L  // lama blokir akun target: 24 jam
         private const val TIKTOK_ENABLED = false
         private val PRIORITY =
             if (TIKTOK_ENABLED) listOf(Platform.TIKTOK, Platform.INSTAGRAM) else listOf(Platform.INSTAGRAM)
-        private const val TASKS_PER_BREAK = 10               // tiap 10 misi selesai -> istirahat
+        private const val TASKS_PER_BREAK = 10               // tiap 10 misi selesai -> istirahat (jalur aman, jangan diubah)
         private const val BREAK_MIN_MS = 120_000L            // 2 menit
-        private const val BREAK_MAX_MS = 300_000L            // 5 menit
+        private const val BREAK_MAX_MS = 210_000L            // 3 menit 30 detik
         private const val LONG_BREAK_EVERY = 30              // tiap 30 misi Instagram -> istirahat panjang
         private const val LONG_BREAK_MIN_MS = 300_000L       // 5 menit
         private const val LONG_BREAK_MAX_MS = 600_000L       // 10 menit
-        private const val EXTRA_PAUSE_MIN_MS = 300_000L      // tambahan setelah jeda situs selesai: 5 menit
-        private const val EXTRA_PAUSE_MAX_MS = 900_000L      // ... sampai 15 menit
+        private const val EXTRA_PAUSE_MIN_MS = 60_000L       // tambahan setelah jeda situs selesai: 1 menit (dulu 5)
+        private const val EXTRA_PAUSE_MAX_MS = 180_000L      // ... sampai 3 menit (dulu 15)
         private const val MAX_SITE_PAUSE_MS = 7_200_000L     // batas atas jeda situs yang dibaca dari layar: 2 jam
         private const val WAIT_REFRESH_MS = 60_000L         // saat semua platform jeda/habis: cek ulang tiap 1 menit
         private const val EMPTY_RETRY_IG_MS = 120_000L       // misi Instagram habis -> cek lagi 2 menit kemudian
         private const val EMPTY_RETRY_TIKTOK_MS = 300_000L   // misi TikTok habis -> cek lagi 5 menit kemudian
         private const val RESTRICT_BLOCK_MS = 1_800_000L     // TikTok membatasi aksi -> istirahat 30 menit
         private val TIKTOK_FRIEND_WORDS = setOf("teman", "friends")
-        private const val MAX_PROFILE_TRIES = 5
+        private const val MAX_PROFILE_TRIES = 3   // coba buka profil & cari tombol Ikuti maksimal 3x, lalu misi dibatalkan
         private const val MISMATCH_ACCEPT_MS = 2_500L   // profil baru dari link: terima kalau stabil 2,5 detik
         private const val PROFILE_TIMEOUT = 25_000L
         private const val LINK_REFRESH_TIMEOUT = 28_000L   // link profil IG tidak jalan -> refresh web
