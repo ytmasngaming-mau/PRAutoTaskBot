@@ -7,11 +7,18 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
+import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.prautotaskbot.databinding.ActivityMainBinding
 import com.prautotaskbot.service.AutomationService
 import com.prautotaskbot.service.FloatingBubbleService
 import com.prautotaskbot.service.ScreenCaptureService
+import com.prautotaskbot.ui.guide.GuideFragment
+import com.prautotaskbot.ui.jeda.JedaFragment
+import com.prautotaskbot.ui.wallet.WalletFragment
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -24,25 +31,35 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        // Beri jarak dari status bar di atas (bar bawah mengurus jaraknya sendiri)
+        ViewCompat.setOnApplyWindowInsetsListener(binding.container) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.updatePadding(top = bars.top)
+            insets
+        }
+
         // Cek permission overlay saat startup (untuk floating bubble)
         checkOverlayPermission()
 
-        // TES SEMENTARA: buka Instagram dengan aplikasi tertentu lewat service aksesibilitas
-        binding.btnTestIg.setOnClickListener { testOpenInstagram("com.instagram.android") }
-        binding.btnTestLite.setOnClickListener { testOpenInstagram("com.instagram.lite") }
+        // Bar bawah: Utama (tutorial), Dompet (hasil), Setelan (jeda)
+        binding.bottomNav.setOnItemSelectedListener { item ->
+            val page: Fragment = when (item.itemId) {
+                R.id.navWallet -> WalletFragment()
+                R.id.navSettings -> JedaFragment()
+                else -> GuideFragment()
+            }
+            supportFragmentManager.beginTransaction()
+                .replace(R.id.container, page)
+                .commit()
+            true
+        }
+        if (savedInstanceState == null) {
+            binding.bottomNav.selectedItemId = R.id.navGuide
+        }
 
         // HP Android 10 ke bawah: minta izin rekam layar supaya bot bisa membaca layar
         if (Build.VERSION.SDK_INT < 30 && !ScreenCaptureService.isReady()) {
             startActivity(Intent(this, ScreenCapturePermissionActivity::class.java))
-        }
-    }
-
-    private fun testOpenInstagram(pkg: String) {
-        val svc = AutomationService.instance
-        if (svc == null) {
-            Toast.makeText(this, "Nyalakan Aksesibilitas dulu (langkah 2)", Toast.LENGTH_LONG).show()
-        } else {
-            svc.testOpenInstagram(pkg)
         }
     }
 
