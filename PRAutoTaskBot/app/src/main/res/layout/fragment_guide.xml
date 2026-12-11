@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="🤖 PR Auto Task Bot"
+            android:textColor="@color/primary"
+            android:textSize="24sp"
+            android:textStyle="bold" />
+
+        <TextView
+            style="@style/Text.StepWhy"
+            android:text="Ikuti langkah di bawah ini dari atas sampai bawah supaya bot bisa menyala. Tombol di tiap langkah langsung membuka pengaturan yang dimaksud." />
+
+        <!-- CARA KERJA -->
+        <TextView
+            style="@style/Text.StepTitle"
+            android:text="Cara kerja bot" />
+
+        <TextView
+            style="@style/Text.StepBody"
+            android:text="Bot membaca layar HP kamu (di HP sendiri, tanpa internet), lalu mengetuk tombol Ikuti di PR.SOCIAL dan Instagram seperti kamu mengetuknya sendiri.\n\n• Bot mengerjakan misi Ikuti Instagram satu per satu.\n• Bot bisa bekerja di dua layar sekaligus, disebut Layar A dan Layar B. Hasilnya dicatat terpisah.\n• Tiap 10 misi, bot istirahat sebentar. Tiap 30 misi, istirahatnya lebih lama. Lamanya bisa kamu atur di tab Setelan.\n• Tiap 100 misi, bot mengecek dompet. Kalau saldo sudah $0,20 atau lebih, bot menarik saldo sendiri.\n• Hasil kerja bot bisa kamu lihat di tab Dompet." />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="22dp"
+            android:background="@color/divider" />
+
+        <!-- LANGKAH 1 -->
+        <TextView
+            style="@style/Text.StepTitle"
+            android:text="1. Izinkan pengaturan terbatas" />
+
+        <TextView
+            style="@style/Text.StepWhy"
+            android:text="Khusus HP Android 13 ke atas (misalnya Android 14 dan 15). Android memblokir izin Aksesibilitas untuk aplikasi seperti ini, jadi harus dibuka dulu. Kalau HP kamu Android 12 ke bawah, lewati langkah ini." />
+
+        <TextView
+            style="@style/Text.StepBody"
+            android:text="1. Ketuk tombol di bawah. Halaman info aplikasi PR Auto Task Bot akan terbuka.\n2. Ketuk titik tiga (⋮) di pojok kanan atas.\n3. Pilih Izinkan setelan terbatas, lalu konfirmasi.\n\nKalau titik tiga tidak muncul, berarti langkah ini tidak diperlukan di HP kamu." />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnAppInfo"
+            style="@style/Button.Shortcut"
+            android:text="Buka info aplikasi" />
+
+        <!-- LANGKAH 2 -->
+        <TextView
+            style="@style/Text.StepTitle"
+            android:text="2. Nyalakan Aksesibilitas" />
+
+        <TextView
+            style="@style/Text.StepWhy"
+            android:text="Ini izin utama. Tanpa ini bot tidak bisa membaca layar dan mengetuk tombol." />
+
+        <TextView
+            style="@style/Text.StepBody"
+            android:text="1. Ketuk tombol di bawah untuk membuka pengaturan Aksesibilitas.\n2. Pilih Aplikasi terunduh atau Layanan terinstal. Di sebagian HP (misalnya Oppo) menu Aksesibilitas ada di Pengaturan tambahan.\n3. Ketuk PR Auto Task Bot.\n4. Nyalakan tombolnya jadi ON, lalu pilih Izinkan atau OK." />
+
+        <TextView
+            android:id="@+id/tvAksesStatus"
+            style="@style/Text.StepBody"
+            android:layout_marginTop="10dp"
+            android:textStyle="bold" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnAccessibility"
+            style="@style/Button.Shortcut"
+            android:layout_marginTop="8dp"
+            android:text="Buka pengaturan Aksesibilitas" />
+
+        <!-- LANGKAH 3 -->
+        <TextView
+            style="@style/Text.StepTitle"
+            android:text="3. Izin rekam layar" />
+
+        <TextView
+            android:id="@+id/tvRecordInfo"
+            style="@style/Text.StepWhy"
+            android:text="Khusus HP Android 10 ke bawah. Supaya bot bisa membaca tulisan di layar. HP Android 11 ke atas tidak perlu langkah ini." />
+
+        <TextView
+            android:id="@+id/tvRecordSteps"
+            style="@style/Text.StepBody"
+            android:text="1. Ketuk tombol di bawah. Akan muncul pop-up izin rekam layar.\n2. Pilih Mulai sekarang.\n\nSelama bot jalan akan ada notifikasi Bot sedang membaca layar. Jangan dihapus. Kalau pop-up tidak muncul, tutup aplikasi ini lalu buka lagi." />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnRecord"
+            style="@style/Button.Shortcut"
+            android:text="Minta izin rekam layar" />
+
+        <!-- LANGKAH 4 -->
+        <TextView
+            style="@style/Text.StepTitle"
+            android:text="4. Atur baterai" />
+
+        <TextView
+            style="@style/Text.StepWhy"
+            android:text="Supaya bot tidak dimatikan sendiri oleh HP saat layar mati atau aplikasi di latar belakang." />
+
+        <TextView
+            style="@style/Text.StepBody"
+            android:text="1. Ketuk tombol di bawah untuk membuka pengaturan baterai.\n2. Cari PR Auto Task Bot, lalu pilih Tanpa pembatasan (atau izinkan berjalan di latar belakang).\n3. Di HP Oppo, buka daftar aplikasi terbaru lalu kunci aplikasi ini (ikon gembok) supaya tidak tertutup.\n4. Colok charger kalau bot dijalankan lama." />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnBattery"
+            style="@style/Button.Shortcut"
+            android:text="Buka pengaturan baterai" />
+
+        <!-- LANGKAH 5 -->
+        <TextView
+            style="@style/Text.StepTitle"
+            android:text="5. Nyalakan bot" />
+
+        <TextView
+            style="@style/Text.StepBody"
+            android:text="• Setelah Aksesibilitas menyala, tombol 🤖 AUTO muncul di layar.\n• Ketuk tombol itu sampai tulisannya AUTO: ON (hijau).\n• Bot mulai bekerja sendiri. Ketuk lagi untuk mematikan (AUTO: OFF).\n• Lihat tulisan status di bawah tombol untuk tahu bot sedang apa." />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="22dp"
+            android:background="@color/divider" />
+
+        <!-- KALAU BOT TIDAK JALAN -->
+        <TextView
+            style="@style/Text.StepTitle"
+            android:text="Kalau bot tidak jalan"
+            android:textColor="@color/secondary" />
+
+        <TextView
+            style="@style/Text.StepBody"
+            android:text="• Tombol AUTO tidak muncul: nyalakan lagi Aksesibilitas (langkah 2). Kalau tombolnya abu-abu dan tidak bisa dinyalakan, ulangi langkah 1.\n• Tulisan Menunggu izin rekam layar: pilih Mulai sekarang di pop-up (langkah 3).\n• Tulisan Halaman Tugas tidak terlihat: buka halaman Tugas pr.social di Chrome dan biarkan terbuka.\n• Bot berhenti sendiri setelah beberapa lama: cek langkah 4 (baterai)." />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="24dp" />
+
+    </LinearLayout>
+</ScrollView>
