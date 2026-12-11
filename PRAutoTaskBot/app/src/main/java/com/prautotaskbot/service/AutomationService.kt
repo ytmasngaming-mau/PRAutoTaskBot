@@ -2044,9 +2044,6 @@ class AutomationService : AccessibilityService() {
             return
         }
 
-        // Sheet galat "Tugas tidak dapat dimulai" + tombol "Coba lagi" (logika di fungsi terpisah)
-        if (handleStartError(lines, now, check == null && startBtn == null)) return
-
         // Satu misi selesai -> pasti refresh web (tidak tergantung ada/tidaknya tombol "Tugas berikutnya")
         if (refreshAfterDone) {
             if (!canStartNew(now)) return
@@ -2193,4 +2190,879 @@ class AutomationService : AccessibilityService() {
                     return
                 }
                 // Habis jeda: refresh dulu supaya daftar misi segar (misi siapa cepat dia dapat)
-                if (staleList.remove(want))
+                if (staleList.remove(want)) {
+                    doRefresh(now, "Jeda ${want.label} selesai")
+                    return
+                }
+                // 4. Urutan wajib: (a) tab/logo platform dulu, (b) baru filter jenis Follow, (c) ambil tugas.
+                // Jangan campur: bentrok logo vs jenis misi bikin tabTaps 3/3 lalu bot mengira misi habis.
+                if (!turboSite && lines.any { it.norm == "jenis tugas" || it.norm == "semua jenis" } &&
+                    handleFilterSheet(lines, now)
+                ) return
+                if (!turboSite && selectPlatformTab(lines, now, want)) return
+                if (!turboSite && ensureFollowFilter(lines, now)) return
+                // 5. Baru ambil tugas baru
+                listStep(lines, now, want)
+            } else if (now - phaseSince > 15000) {
+                doRefresh(now, "Halaman tugas macet")
+            } else {
+                setStatus("Menunggu halaman tugas…")
+            }
+            return
+        }
+
+        if (check == null) {
+            // modal terbuka tapi belum jelas, tunggu (kalau kelamaan -> refresh)
+            // Atau error "Tugas tidak dapat dimulai" + tombol Coba lagi (sering di layar B)
+            if (tryClickCobaLagi(lines)) return
+            setStatus("Menunggu jendela tugas…")
+            markStall(now, "Jendela tugas tidak muncul")
+            return
+        }
+
+        when (phase) {
+            Phase.LIST -> {
+                if (!canStartNew(now)) return
+                if (!TIKTOK_ENABLED && detectTaskPlatform(lines) == Platform.TIKTOK) {
+                    // TikTok dimatikan: tugas TikTok yang terlanjur terbuka dibatalkan
+                    setStatus("Tugas TikTok dilewati (TikTok dimatikan)")
+                    cancelTask(lines, now, countFail = false)
+                    return
+                }
+                targetUser = parseTarget(lines)
+                if (isTargetBlocked(targetUser, now)) {
+                    // Akun ini sudah gagal berulang: batalkan, jangan dikerjakan, dan lompati barisnya di daftar
+                    rowSkip++
+                    cancelTask(lines, now, countFail = false)
+                    setStatus("⛔ @$targetUser diblokir (gagal berulang), dilewati. Ambil misi berikutnya.")
+                    return
+                }
+                taskPlatform = detectTaskPlatform(lines) ?: choosePlatform(now) ?: taskPlatform
+                tapLink(lines)
+                phase = Phase.IN_INSTAGRAM
+                phaseSince = now
+                linkWaitSince = now
+                resumeTaps = 0
+                checkAttempts = 0
+                igRetries = 0
+                igAttempts = 0
+                verifiedFollow = false
+                cancelAfterReturn = false
+                tapY = -1
+                setStatus("Membuka profil ${taskPlatform.label}…")
+            }
+            Phase.IN_INSTAGRAM -> {
+                // Masih di halaman tugas: link belum membuka Instagram
+                if (now - phaseSince > 8000) {
+                    igAttempts++
+                    if (igAttempts >= MAX_PROFILE_TRIES) {
+                        cancelTask(lines, now)
+                    } else {
+                        tapLink(lines)
+                        phaseSince = now
+                        setStatus("Link belum terbuka, coba lagi ($igAttempts/$MAX_PROFILE_TRIES)")
+                    }
+                }
+            }
+            Phase.IG_CLICKED, Phase.RETURNING -> {
+                if (cancelAfterReturn) {
+                    cancelTask(lines, now)
+                } else if (!verifiedFollow) {
+                    tapLink(lines)
+                    phase = Phase.IN_INSTAGRAM
+                    phaseSince = now
+                    setStatus("Membuka ulang profil Instagram…")
+                } else {
+                    tap(check.rect)
+                    phase = Phase.CHECKING
+                    phaseSince = now
+                    checkAttempts = 1
+                    setStatus("Follow terverifikasi, menekan periksa…")
+                }
+            }
+            Phase.CHECKING -> {
+                if (now - phaseSince > 7000) {
+                    if (checkAttempts >= 3) {
+                        cancelTask(lines, now)
+                    } else {
+                        tap(check.rect)
+                        checkAttempts++
+                        phaseSince = now
+                        setStatus("Coba periksa lagi ($checkAttempts/3)")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun listStep(lines: List<OcrLine>, now: Long, platform: Platform) {
+        if (!canStartNew(now)) return
+        val h = viewH()
+        val strictRows = lines
+            .filter {
+                it.norm.contains(platform.rowKey) && !it.norm.contains("suka") &&
+                    !it.norm.contains("dimulai") && !it.norm.contains("dikerjakan") &&
+                    it.rect.centerY() > h * 0.18 && it.rect.centerY() < h * 0.85
+            }
+            .sortedBy { it.rect.top }
+        // Cadangan (hanya dipakai kalau cara di atas tidak menemukan apa pun): di jendela kecil / layar B,
+        // tulisan "Ikuti di Instagram" bisa terbaca OCR dengan huruf tertukar (mis. "lkuti di lnstagram")
+        // atau posisinya di luar batas 18%-85% tinggi jendela, sehingga tugas dianggap tidak ada.
+        val rows = if (strictRows.isNotEmpty()) strictRows else lines
+            .filter {
+                val n = ocrNorm(it.norm)
+                (n.contains(ocrNorm(platform.rowKey)) || n.contains(ocrNorm("di ${platform.label}"))) &&
+                    !it.norm.contains("suka") &&
+                    !it.norm.contains("dimulai") && !it.norm.contains("dikerjakan") &&
+                    it.rect.centerY() > h * 0.12 && it.rect.centerY() < h * 0.97
+            }
+            .sortedBy { it.rect.top }
+        // rowSkip > 0: baris teratas adalah misi yang targetnya diblokir -> ambil baris di bawahnya
+        val row = rows.getOrNull(rowSkip)
+        if (row == null) {
+            // Sheet filter / loading: jangan anggap misi habis (ini yang bikin jeda palsu setelah logo 3/3)
+            if (lines.any { it.norm == "jenis tugas" || it.norm == "semua jenis" }) {
+                setStatus("Menunggu filter jenis tugas menutup…")
+                return
+            }
+            if (isLoadingOrError(lines)) {
+                // "Memuat tugas…" / "Tidak dapat memuat": BUKAN misi habis. Jangan tandai habis; refresh kalau kelamaan.
+                // Juga tangani tombol "Coba lagi" (error koneksi / tugas tidak dapat dimulai) supaya tidak stuck.
+                if (tryClickCobaLagi(lines)) return
+                loadingTicks++
+                setStatus("Halaman tugas belum termuat ($loadingTicks)…")
+                if (loadingTicks >= 12) {
+                    loadingTicks = 0
+                    doRefresh(now, "Halaman tugas tidak termuat")
+                }
+                return
+            }
+            loadingTicks = 0
+            idleTicks++
+            setStatus("Tidak ada tugas Follow ${platform.label} terlihat (OCR ${lines.size} baris)")
+            if (idleTicks >= 5) {
+                // Misi follow platform ini habis: refresh web, lalu pilih platform berikutnya
+                idleTicks = 0
+                rowSkip = 0
+                emptyUntil[platform] = now + emptyRetry(platform)
+                emptyAtCount[platform] = lastCount[platform] ?: Int.MAX_VALUE
+                doRefresh(now, "Misi follow ${platform.label} habis")
+            }
+            return
+        }
+        idleTicks = 0
+        tap(row.rect)
+        phaseSince = now
+        setStatus("Membuka tugas…")
+    }
+
+    private fun tapLink(lines: List<OcrLine>) {
+        if (winActive) {
+            openIgForced()
+            return
+        }
+        val link = lines.firstOrNull { it.norm.contains(taskPlatform.domain) }
+            ?: lines.firstOrNull { it.norm.contains("buka profil dan ikuti") }
+        if (link != null) {
+            if (turboSite) {
+                // TurboAbonnes: ketuk bagian kiri teks link (di kanannya ada tombol "Copier/Salin")
+                val x = link.rect.left + minOf(link.rect.width() * 0.3f, 140f).toInt()
+                val y = link.rect.centerY()
+                tap(Rect(x - 5, y - 5, x + 5, y + 5))
+            } else {
+                tap(link.rect)
+            }
+        }
+    }
+
+    private fun canStartNew(now: Long): Boolean {
+        if (now < nextAllowedAt) {
+            setStatus("Jeda ${fmtDur(nextAllowedAt - now)}…")
+            return false
+        }
+        return true
+    }
+
+    private fun onTaskDone(now: Long) {
+        doneCount++
+        if (winActive) progressAt[curTag] = now
+        clearTargetFails(targetUser)
+        val donePlatform = taskPlatform
+        resetTask()
+        refreshAfterDone = true
+        nextAllowedAt = now + Random.nextLong(3000, 5000)
+        if (donePlatform == Platform.INSTAGRAM && ++igDone % TASKS_PER_BREAK == 0) {
+            // Khusus Instagram: tiap TASKS_PER_BREAK misi selesai, Instagram istirahat sebentar (TikTok tidak ikut jeda)
+            // Tiap kelipatan LONG_BREAK_EVERY misi Instagram: istirahat lebih panjang
+            val longBreak = igDone % LONG_BREAK_EVERY == 0
+            val ms = if (longBreak) Random.nextLong(LONG_BREAK_MIN_MS, LONG_BREAK_MAX_MS)
+            else Random.nextLong(BREAK_MIN_MS, BREAK_MAX_MS)
+            blockedUntil[Platform.INSTAGRAM] = now + ms
+            blockReason[Platform.INSTAGRAM] = if (longBreak) "istirahat panjang" else "istirahat singkat"
+            staleList.add(Platform.INSTAGRAM)
+            setStatus("☕ $igDone misi Instagram selesai. Instagram istirahat ${fmtDur(ms)}…")
+            // Sudah 100 misi (per layar)? Selama jeda ini cek dompet; kalau saldo belum cukup, dicek lagi di jeda berikutnya
+            if (igDone >= walletCheckNext) walletDue = true
+        } else {
+            setStatus("✅ Tugas selesai. Jeda sebelum tugas berikutnya.")
+        }
+        persistProgress()
+    }
+
+    private fun cancelTask(lines: List<OcrLine>, now: Long, countFail: Boolean = true) {
+        lines.firstOrNull { it.norm.contains("batalkan tugas") }?.let { tap(it.rect) }
+        resetTask()
+        nextAllowedAt = now + 4000
+        setStatus("Tugas dibatalkan (gagal). Lanjut berikutnya.")
+        if (countFail) recordTargetFail(targetUser, now)   // setelah setStatus supaya info blokir tidak tertimpa
+    }
+
+    private fun resetTask() {
+        phase = Phase.LIST
+        phaseSince = System.currentTimeMillis()
+        checkAttempts = 0
+        igRetries = 0
+        igAttempts = 0
+        verifiedFollow = false
+        cancelAfterReturn = false
+        tapY = -1
+        linkWaitSince = 0L
+        igPreTapAt = 0L
+        taskRefreshes = 0
+        acceptedProfileHdr = null
+        mismatchHdr = ""
+    }
+
+    private fun fmtDur(ms: Long): String {
+        val sec = (maxOf(ms, 0L) + 999) / 1000
+        return when {
+            sec >= 3600 -> "${sec / 3600}j ${(sec % 3600) / 60}m"
+            sec >= 60 -> "${sec / 60}m ${sec % 60}d"
+            else -> "${sec}d"
+        }
+    }
+
+    // ---------------------------------------------------------------- Refresh, tab, prioritas
+
+    /** Refresh halaman web. Setelah refresh halaman balik ke tab "Semua", jadi logo platform diklik lagi. */
+    private fun doRefresh(now: Long, msg: String) {
+        val keep = taskRefreshes
+        resetTask()
+        taskRefreshes = keep
+        tabTaps = 0
+        tabTapsFor = null
+        idleTicks = 0
+        loadingTicks = 0
+        zeroTicks.clear()
+        waitingAll = false
+        resumeTaps = 0
+        stallSince = 0L
+        if (filterTaps < 4) filterTaps = 0   // halaman baru -> filter Follow boleh dipilih lagi (4 = menyerah)
+        lastRefreshAt = now
+        pageLoadUntil = now + pageLoadWait()
+        setStatus("$msg → refresh halaman…")
+        refreshPage()
+    }
+
+    // HP lawas (Android 10 ke bawah) lemot: beri waktu lebih sebelum bot menganggap halaman macet.
+    private fun slowPhone() = Build.VERSION.SDK_INT < 30
+    private fun pageLoadWait() = if (slowPhone()) 9_000L else PAGE_LOAD_WAIT
+    private fun stallRefreshMs() = if (slowPhone()) 45_000L else STALL_REFRESH_TIMEOUT
+    private fun linkRefreshMs() = if (slowPhone()) 50_000L else LINK_REFRESH_TIMEOUT
+    private fun profileTimeoutMs() = if (slowPhone()) 40_000L else PROFILE_TIMEOUT
+    private fun returnSettleMs() = if (slowPhone()) 5_000L else 0L
+
+    /** Bot macet di satu keadaan terlalu lama -> refresh web. */
+    private fun markStall(now: Long, why: String): Boolean {
+        stallMarked = true
+        if (stallSince == 0L) stallSince = now
+        if (now - stallSince >= stallRefreshMs()) {
+            stallSince = 0L
+            doRefresh(now, why)
+            return true
+        }
+        return false
+    }
+
+    /** Link profil IG tidak jalan ~28 detik sejak tugas dibuka -> refresh (setelah 3x refresh: batalkan tugas). */
+    private fun linkWatchdog(now: Long): Boolean {
+        if (linkWaitSince == 0L || verifiedFollow) return false
+        if (phase != Phase.IN_INSTAGRAM && phase != Phase.IG_CLICKED && phase != Phase.RETURNING) return false
+        if (now - linkWaitSince < linkRefreshMs()) return false
+        linkWaitSince = 0L
+        if (taskRefreshes >= MAX_TASK_REFRESH) {
+            cancelAfterReturn = true
+            phase = Phase.RETURNING
+            phaseSince = now
+            launchBrowser()
+            setStatus("Link tetap tidak jalan setelah $taskRefreshes× refresh, tugas dibatalkan")
+        } else {
+            taskRefreshes++
+            doRefresh(now, "Link profil tidak jalan ${linkRefreshMs() / 1000} detik")
+        }
+        return true
+    }
+
+    /** Platform yang sedang ditampilkan di daftar tugas (dari judul daftar, cadangan: nama di baris tugas). */
+    private fun shownPlatform(lines: List<OcrLine>, h: Int): Platform? {
+        if (lines.any { it.norm == "semua platform" }) return null   // tab "Semua" masih terpilih
+        val tl = lines.firstOrNull {
+            Regex("^\\d+ tugas").containsMatchIn(it.norm) && it.norm.contains("@")
+        }
+        if (tl != null) {
+            val head = lines
+                .filter {
+                    (it.norm == "tiktok" || it.norm == "instagram") &&
+                        it.rect.bottom <= tl.rect.top + 15 && tl.rect.top - it.rect.bottom < 100
+                }
+                .maxByOrNull { it.rect.bottom }
+            if (head != null) return if (head.norm == "tiktok") Platform.TIKTOK else Platform.INSTAGRAM
+        }
+        val rows = lines.filter {
+            it.rect.centerY() > h * 0.18 && it.rect.centerY() < h * 0.92 &&
+                !it.norm.contains("dimulai") && !it.norm.contains("dikerjakan")
+        }
+        val ig = rows.count { it.norm.contains("di instagram") }
+        val tk = rows.count { it.norm.contains("di tiktok") }
+        return when {
+            tk > 0 && ig == 0 -> Platform.TIKTOK
+            ig > 0 && tk == 0 -> Platform.INSTAGRAM
+            else -> null
+        }
+    }
+
+    /** Halaman tugas sedang memuat atau menampilkan pesan gagal memuat. */
+    private fun isLoadingOrError(lines: List<OcrLine>): Boolean = lines.any {
+        val n = it.norm
+        n.contains("memuat") || n.contains("tidak dapat memuat") || n.contains("gagal memuat") ||
+            n.contains("terjadi kesalahan") || n.contains("tidak ada koneksi") || n.contains("coba lagi")
+    }
+
+    /**
+     * Saat PR.SOCIAL menampilkan "Tugas tidak dapat dimulai / Periksa koneksi internet / Coba lagi",
+     * jangan hanya menunggu: klik tombol "Coba lagi" supaya misi bisa dilanjutkan.
+     * Ini penyebab utama layar (terutama B) stuck lama sehingga total misi rendah.
+     */
+    private fun tryClickCobaLagi(lines: List<OcrLine>): Boolean {
+        // Hindari "coba lagi nanti" (action blocked / rate limit)
+        val btn = lines.firstOrNull {
+            val n = it.norm
+            (n == "coba lagi" || n.contains("coba lagi")) &&
+                !n.contains("nanti") && !n.contains("try again later")
+        } ?: return false
+        // Tombol biasanya di bagian bawah area konten; ambil yang paling bawah kalau ada beberapa
+        val best = lines.filter {
+            val n = it.norm
+            (n == "coba lagi" || n.contains("coba lagi")) &&
+                !n.contains("nanti") && !n.contains("try again later")
+        }.maxByOrNull { it.rect.centerY() } ?: btn
+        tap(best.rect)
+        setStatus("Klik Coba lagi (error mulai tugas)…")
+        return true
+    }
+
+    private fun emptyRetry(p: Platform): Long =
+        if (p == Platform.TIKTOK) EMPTY_RETRY_TIKTOK_MS else EMPTY_RETRY_IG_MS
+
+    /** Angka jumlah misi di tab Instagram / TikTok (posisi tab dihitung dari geometri, sama seperti klik tab). */
+    private fun tabCounts(lines: List<OcrLine>): Map<Platform, Int> {
+        val semua = lines.filter { it.norm == "semua" }.minByOrNull { it.rect.top } ?: return emptyMap()
+        val w = viewW()
+        val row = lines.filter {
+            abs(it.rect.centerY() - semua.rect.centerY()) < 45 && it.rect.centerX() > semua.rect.centerX()
+        }
+        val plus = row.filter { it.norm.startsWith("+") }.maxByOrNull { it.rect.centerX() } ?: return emptyMap()
+        val sc = w / 1080f
+        fun spacing(t: Int) = (w - 60f * sc - 12f * sc * (t - 1)) / t + 12f * sc
+        val span = (plus.rect.centerX() - semua.rect.centerX()).toFloat()
+        val tiles = (3..8).minByOrNull { abs(span - (it - 1) * spacing(it)) } ?: return emptyMap()
+        val d = spacing(tiles)
+        val out = mutableMapOf<Platform, Int>()
+        for ((idx, p) in listOf(Platform.INSTAGRAM, Platform.TIKTOK).withIndex()) {
+            if (idx + 1 >= tiles - 1) continue
+            val cx = semua.rect.centerX() + d * (idx + 1)
+            val item = row
+                .filter { !it.norm.startsWith("+") && abs(it.rect.centerX() - cx) < d / 2 - 12 }
+                .minByOrNull { abs(it.rect.centerX() - cx) } ?: continue
+            val n = item.norm
+            val v = when {
+                n == "o" || n == "0" -> 0
+                n.any { it.isDigit() } -> n.filter { it.isDigit() }.toIntOrNull()
+                else -> null
+            } ?: continue
+            out[p] = v
+        }
+        return out
+    }
+
+    /** Prioritas: TikTok dulu, lalu Instagram; lewati yang sedang jeda atau misinya habis. */
+    private fun choosePlatform(now: Long): Platform? =
+        PRIORITY.firstOrNull { now >= (blockedUntil[it] ?: 0L) && now >= (emptyUntil[it] ?: 0L) }
+
+    private fun detectTaskPlatform(lines: List<OcrLine>): Platform? {
+        if (lines.any { it.norm.contains("tiktok.com") }) return Platform.TIKTOK
+        if (lines.any { it.norm.contains("instagram.com") }) return Platform.INSTAGRAM
+        val tk = lines.any { it.norm.contains("di tiktok") }
+        val ig = lines.any { it.norm.contains("di instagram") }
+        return when {
+            tk && !ig -> Platform.TIKTOK
+            ig && !tk -> Platform.INSTAGRAM
+            else -> null
+        }
+    }
+
+    /** Banner situs "Jeda untuk menjaga akun Anda tetap aman" -> (platform, lama jeda dalam ms). */
+    private fun findSitePause(lines: List<OcrLine>, shown: Platform?): Pair<Platform, Long>? {
+        val b = lines.firstOrNull { it.norm.contains("jeda untuk menjaga") } ?: return null
+        val text = lines
+            .filter { it.rect.centerY() >= b.rect.top - 20 && it.rect.centerY() <= b.rect.bottom + 180 }
+            .joinToString(" ") { it.norm }
+        val otherType = (text.contains("suka") || text.contains("komentar") || text.contains("like")) &&
+            !text.contains("follow") && !text.contains("ikuti")
+        if (otherType) return null
+        val platform = when {
+            text.contains("tiktok") -> Platform.TIKTOK
+            text.contains("instagram") -> Platform.INSTAGRAM
+            else -> shown ?: return null
+        }
+        var ms = 0L
+        Regex("(\\d+)\\s*(jam|j)\\b").find(text)?.let { ms += it.groupValues[1].toLong() * 3_600_000L }
+        Regex("(\\d+)\\s*(menit|mnt)").find(text)?.let { ms += it.groupValues[1].toLong() * 60_000L }
+        Regex("(\\d+)\\s*(detik|dtk)").find(text)?.let { ms += it.groupValues[1].toLong() * 1_000L }
+        if (ms == 0L) ms = 15 * 60_000L
+        return platform to ms
+    }
+
+    /** Klik logo platform (urutan tab: Semua, Instagram, TikTok, ...). true = masih sibuk di langkah ini. */
+    private fun selectPlatformTab(lines: List<OcrLine>, now: Long, want: Platform): Boolean {
+        val h = viewH()
+        // Sheet "Jenis tugas" sedang terbuka: jangan klik logo (tertutup sheet) dan JANGAN naikkan tabTaps
+        if (lines.any { it.norm == "jenis tugas" || it.norm == "semua jenis" }) {
+            setStatus("Menunggu pilihan jenis tugas selesai sebelum klik logo…")
+            return true
+        }
+        if (shownPlatform(lines, h) == want) {
+            tabTaps = 0
+            tabTapsFor = null
+            return false
+        }
+        if (tabTapsFor != want) {
+            tabTapsFor = want
+            tabTaps = 0
+        }
+        // Sudah 3x gagal: jangan anggap misi habis — refresh dulu supaya tab & daftar bersih, lalu coba lagi
+        if (tabTaps >= 3) {
+            tabTaps = 0
+            tabTapsFor = null
+            doRefresh(now, "Tab ${want.label} gagal dipilih 3x, refresh")
+            return true
+        }
+        if (now - lastTabTapAt < 1800) {
+            setStatus("Menunggu tab ${want.label} terbuka…")
+            return true
+        }
+        val semua = lines.filter { it.norm == "semua" }.minByOrNull { it.rect.top }
+        if (semua == null) {
+            // Jangan buru-buru naikkan tabTaps kalau halaman masih loading (OCR belum lihat "Semua")
+            if (isLoadingOrError(lines)) {
+                // Error "Tugas tidak dapat dimulai / Coba lagi" sering muncul di layar B (juga bisa di A).
+                // Kalau hanya menunggu, bot stuck lama → total misi rendah (contoh: 71 misi / 12 jam).
+                if (tryClickCobaLagi(lines)) return true
+                setStatus("Halaman masih memuat, menunggu tab ${want.label}…")
+                return true
+            }
+            tabTaps++
+            setStatus("Mencari tab ${want.label}… ($tabTaps/3)")
+            return true
+        }
+        val w = viewW()
+        val idx = if (want == Platform.INSTAGRAM) 0 else 1   // urutan tab: Semua, Instagram, TikTok, ..., +N
+        val rowItems = lines.filter {
+            abs(it.rect.centerY() - semua.rect.centerY()) < 45 && it.rect.centerX() > semua.rect.centerX()
+        }
+        val plus = rowItems.filter { it.norm.startsWith("+") }.maxByOrNull { it.rect.centerX() }
+        var target: Rect? = null
+        if (plus != null) {
+            // Lebar semua tab sama rata, jadi jarak "Semua" -> "+N" menunjukkan jumlah tab.
+            // Posisi tab dihitung dari situ (tidak bergantung pada angka yang terbaca OCR, mis. "0" atau ikon jam).
+            val sc = w / 1080f
+            fun spacing(t: Int) = (w - 60f * sc - 12f * sc * (t - 1)) / t + 12f * sc
+            val span = (plus.rect.centerX() - semua.rect.centerX()).toFloat()
+            val tiles = (3..8).minByOrNull { abs(span - (it - 1) * spacing(it)) } ?: 4
+            if (idx + 1 >= tiles - 1) {
+                tabTaps = 0
+                tabTapsFor = null
+                doRefresh(now, "Tab ${want.label} tidak ada di baris, refresh")
+                return true
+            }
+            val cx = (semua.rect.centerX() + spacing(tiles) * (idx + 1)).toInt()
+            val cy = semua.rect.centerY()
+            target = Rect(cx - 10, cy - 10, cx + 10, cy + 10)
+        } else {
+            val items = rowItems.filter { !it.norm.startsWith("+") }.sortedBy { it.rect.centerX() }
+            if (items.size > idx) target = items[idx].rect
+        }
+        if (target == null) {
+            tabTaps++
+            setStatus("Tab ${want.label} tidak terlihat… ($tabTaps/3)")
+            return true
+        }
+        tap(target)
+        tabTaps++
+        lastTabTapAt = now
+        setStatus("Klik logo ${want.label} dulu ($tabTaps/3)…")
+        return true
+    }
+
+    /** Banner "Tugas sedang dikerjakan" + tombol Lanjutkan, ATAU peringatan situs "masih memiliki tugas lain":
+     *  selalu dahulukan tugas yang sudah berjalan. true = sedang diurus (jangan cari misi baru). */
+    private fun resumeInProgress(lines: List<OcrLine>, now: Long): Boolean {
+        // 1) Peringatan situs saat mencoba mulai misi baru sementara masih ada yang berjalan
+        val warn = lines.firstOrNull {
+            it.norm.contains("masih memiliki tugas") || it.norm.contains("tugas lain yang sedang") ||
+                it.norm.contains("selesaikan tugas") && it.norm.contains("dikerjakan")
+        }
+        if (warn != null) {
+            val openBtn = lines.firstOrNull {
+                it.norm.contains("buka tugas tersebut") || it.norm.contains("buka tugas") ||
+                    (it.norm.contains("buka") && it.norm.contains("tugas"))
+            }
+            if (!canStartNew(now)) return true
+            if (now - lastResumeAt < 2500) {
+                setStatus("Ada tugas lain yang sedang dikerjakan, membuka tugas itu…")
+                return true
+            }
+            if (resumeTaps >= 5) {
+                resumeTaps = 0
+                doRefresh(now, "Tombol buka tugas yang sedang dikerjakan tidak merespons")
+                return true
+            }
+            resumeTaps++
+            lastResumeAt = now
+            if (openBtn != null) {
+                tap(openBtn.rect)
+                setStatus("Membuka tugas yang sedang dikerjakan ($resumeTaps/5)…")
+            } else {
+                // fallback: coba Lanjutkan di banner kalau ada
+                val banner = lines.firstOrNull { it.norm.contains("tugas sedang dikerjakan") }
+                val btn = lines
+                    .filter { it.norm.contains("lanjutkan") }
+                    .minByOrNull { if (banner != null) abs(it.rect.centerY() - banner.rect.centerY()) else 0 }
+                if (btn != null) {
+                    tap(btn.rect)
+                    setStatus("Ada tugas sedang dikerjakan, dilanjutkan dulu ($resumeTaps/5)…")
+                } else {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    setStatus("Menutup peringatan tugas ganda…")
+                }
+            }
+            return true
+        }
+
+        // 2) Banner klasik "Tugas sedang dikerjakan" + Lanjutkan
+        val banner = lines.firstOrNull { it.norm.contains("tugas sedang dikerjakan") } ?: return false
+        val btn = lines
+            .filter { it.norm.contains("lanjutkan") && abs(it.rect.centerY() - banner.rect.centerY()) < 180 }
+            .minByOrNull { abs(it.rect.centerY() - banner.rect.centerY()) }
+            ?: lines.firstOrNull { it.norm.contains("lanjutkan") }
+            ?: banner
+        if (!canStartNew(now)) return true
+        if (now - lastResumeAt < 3000) {
+            setStatus("Menunggu tugas yang sedang dikerjakan terbuka…")
+            return true
+        }
+        if (resumeTaps >= 5) {
+            resumeTaps = 0
+            doRefresh(now, "Tombol Lanjutkan tidak merespons")
+            return true
+        }
+        resumeTaps++
+        lastResumeAt = now
+        tap(btn.rect)
+        setStatus("Ada tugas sedang dikerjakan, dilanjutkan dulu ($resumeTaps/5)…")
+        return true
+    }
+
+    private fun isScreenshotMission(lines: List<OcrLine>, confirmMark: Boolean): Boolean {
+        // Misi Follow biasa menulis "Tangkapan layar tidak diperlukan" -> bukan misi screenshot
+        if (confirmMark) return false
+        val modalHint = lines.any {
+            it.norm.contains("batalkan tugas") || it.norm.contains("tautan tidak berfungsi") ||
+                it.norm.contains("bayaran")
+        }
+        if (!modalHint) return false
+        return lines.any {
+            val n = it.norm
+            (n.contains("tangkapan layar") || n.contains("screenshot") || n.contains("unggah bukti") ||
+                n.contains("upload bukti") || n.contains("kirim bukti")) &&
+                !n.contains("tidak") && !n.contains("diperlukan") && !n.contains("not required")
+        }
+    }
+
+    private fun isNonFollowModal(lines: List<OcrLine>): Boolean {
+        if (lines.any { it.norm.contains("buka profil dan ikuti") }) return false
+        if (lines.any { it.norm.contains("buka postingan") }) return true
+        val modalHint = lines.any {
+            it.norm.contains("batalkan tugas") || it.norm.contains("tautan tidak berfungsi")
+        }
+        return modalHint && lines.any {
+            it.norm.startsWith("beri suka") || it.norm.startsWith("beri komentar") ||
+                it.norm.startsWith("komentar di") || it.norm.startsWith("bagikan di")
+        }
+    }
+
+    private fun handleNonFollowTask(lines: List<OcrLine>, now: Long) {
+        val cancel = lines.firstOrNull { it.norm.contains("batalkan tugas") }
+        if (cancel != null && likeCancelTries < 2) {
+            if (now - lastLikeCancelAt < 3000) {
+                setStatus("Menunggu pembatalan misi like/suka…")
+                return
+            }
+            tap(cancel.rect)
+            lastLikeCancelAt = now
+            likeCancelTries++
+            setStatus("Misi like/suka tidak dikerjakan, dibatalkan ($likeCancelTries/2)…")
+        } else {
+            likeCancelTries = 0
+            doRefresh(now, "Misi like/suka tidak dikerjakan")
+        }
+    }
+
+    /** Sheet "Platform - Pilih tempat bekerja" (terbuka kalau tab "+N" terketuk): pilih platform dari situ, atau tutup. */
+    private fun handlePlatformSheet(lines: List<OcrLine>, now: Long) {
+        if (now - lastTabTapAt < 1800) {
+            setStatus("Menunggu daftar platform menutup…")
+            return
+        }
+        lastTabTapAt = now
+        val want = choosePlatform(now) ?: Platform.INSTAGRAM
+        val h = viewH()
+        val label = lines.firstOrNull { it.norm == want.label.lowercase() && it.rect.centerY() > h * 0.3 }
+        if (label != null && sheetTries < 3) {
+            sheetTries++
+            tap(label.rect)
+            setStatus("Memilih ${want.label} dari daftar platform…")
+        } else {
+            sheetTries = 0
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            setStatus("Menutup daftar platform…")
+        }
+    }
+
+    /** Misi minta screenshot (biasanya muncul kalau klik profil >5x): cukup refresh web.
+     *  Misinya akan muncul lagi di banner "Tugas sedang dikerjakan" dan dilanjutkan lewat Lanjutkan. */
+    private fun handleScreenshotMission(now: Long) {
+        doRefresh(now, "Misi minta screenshot")
+    }
+
+    // ---------------------------------------------------------------- Aksi
+
+    // ---------------------------------------------------------------- Web TurboAbonnes (Prancis / terjemahan Chrome)
+
+    private fun deAccent(s: String): String =
+        java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+
+    private fun canonKey(text: String): String =
+        deAccent(text.lowercase()).replace(Regex("[’'`´]"), "").replace(Regex("\\s+"), " ").trim()
+
+    /** Teks asli web TurboAbonnes (Prancis) dan terjemahan Chrome (Indonesia) -> istilah PR.SOCIAL yang dipakai bot. */
+    private val canonRules: List<Pair<Regex, String>> by lazy {
+        listOf(
+            Regex("sabonner sur inst\\S*") to "ikuti di instagram",
+            Regex("berlangganan di inst\\S*") to "ikuti di instagram",
+            Regex("sabonner sur tiktok\\S*") to "ikuti di tiktok",
+            Regex("berlangganan di tiktok\\S*") to "ikuti di tiktok",
+            Regex("^commencer") to "mulai",
+            Regex("^periksa fo\\S*.*") to "periksa follow saya",   // sebagian tulisan tertutup jendela lain
+            Regex("verifier mon abonnement|periksa langganan saya") to "periksa follow saya",
+            Regex("confirme ton abonnement|konfirmasikan langganan anda|konfirmasi langganan anda") to "konfirmasi follow anda",
+            Regex("ouvre le profil et abonne.?toi|buka profil dan berlangganan") to "buka profil dan ikuti",
+            Regex("annuler la tache") to "batalkan tugas",
+            Regex("le lien ne marche pas|tautan tersebut tidak berfungsi") to "tautan tidak berfungsi",
+            Regex("en cours|sedang berlangsung") to "sedang dikerjakan",
+            Regex("prochaine tache dans|tugas selanjutnya dalam") to "tugas berikutnya",
+            Regex("mes taches") to "tugas saya",
+            Regex("ajouter une capture|tambahkan tangkapan layar") to "unggah bukti"
+        )
+    }
+
+    private val turboMarkers = listOf(
+        "turboabonnes", "sabonner sur", "berlangganan di", "verifier mon abonnement", "periksa langganan",
+        "confirme ton abonnement", "konfirmasikan langganan", "prochaine tache", "commencer", "mes taches"
+    )
+    private val prMarkers = listOf(
+        "ikuti di instagram", "ikuti di tiktok", "periksa follow saya", "buka profil dan ikuti",
+        "pilih tempat bekerja", "jeda untuk menjaga"
+    )
+
+    private fun canonLines(lines: List<OcrLine>): List<OcrLine> {
+        var turboSeen = false
+        var prSeen = false
+        val out = ArrayList<OcrLine>(lines.size)
+        for (l in lines) {
+            val key = canonKey(l.text)
+            if (turboMarkers.any { key.contains(it) }) turboSeen = true
+            if (prMarkers.any { l.norm.contains(it) }) prSeen = true
+            var t = key
+            for ((re, rep) in canonRules) t = re.replace(t, rep)
+            out.add(if (t != key) OcrLine(t, l.rect, l.words) else l)
+        }
+        if (turboSeen) turboSite = true else if (prSeen) turboSite = false
+        return out
+    }
+
+    /** Baca alamat halaman tugas dari kolom alamat Chrome (supaya refresh bisa membuka halaman yang sama). */
+    private fun learnTurboUrl() {
+        if (winActive) return
+        val root = rootInActiveWindow ?: return
+        try {
+            walkNodes(root) { n ->
+                if (turboUrl == null && n.viewIdResourceName?.endsWith(":id/url_bar") == true) {
+                    val t = n.text?.toString()?.trim().orEmpty()
+                    if (t.contains("turboabonnes")) {
+                        turboUrl = if (t.startsWith("http")) t else "https://$t"
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Cadangan kalau alamat web belum diketahui: tarik layar dari atas ke bawah (pull to refresh). */
+    private fun swipeRefresh() {
+        val w = resources.displayMetrics.widthPixels
+        val h = resources.displayMetrics.heightPixels
+        val path = Path().apply {
+            moveTo(w / 2f, h * 0.30f)
+            lineTo(w / 2f, h * 0.80f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 450))
+            .build()
+        sendGesture(gesture)
+    }
+
+    private fun launchBrowser() {
+        if (winActive) return
+        val pkg = browserPkg ?: return
+        try {
+            packageManager.getLaunchIntentForPackage(pkg)?.let {
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(it)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun refreshPage() {
+        filterTaps = 0   // halaman dimuat ulang: filter "Jenis" kembali ke "Semua", pilih "Follow" lagi
+        val pkg = browserPkg ?: return
+        var url = TASKS_URL
+        if (turboSite) {
+            val u = turboUrl ?: TURBO_URL.ifBlank { null }
+            if (u == null) {
+                swipeRefresh()   // alamat web belum diketahui: tarik layar ke bawah untuk refresh
+                return
+            }
+            url = u
+        }
+        try {
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .setPackage(pkg)
+                // pakai ulang tab yang sama (tidak menumpuk tab baru) di Chrome
+                .putExtra("com.android.browser.application_id", packageName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+        } catch (_: Exception) {}
+    }
+
+    private fun tap(r: Rect): Boolean {
+        if (r.isEmpty) return false
+        val offX = if (winActive) viewX else 0
+        val offY = if (winActive) viewY else 0
+        var px = r.exactCenterX() + offX
+        val py = r.exactCenterY() + offY
+        if (winActive) {
+            // Titik ketuk tertutup jendela lain (misalnya jendela melayang)? Geser ke bagian tombol yang tidak tertutup.
+            val others = knownRects.filter { it.first != curTargetPkg && it.third > curTargetLayer }.map { it.second }
+            if (others.any { it.contains(px.toInt(), py.toInt()) }) {
+                for (f in listOf(0.25f, 0.15f, 0.35f, 0.75f, 0.85f)) {
+                    val cx = r.left + r.width() * f + offX
+                    if (others.none { it.contains(cx.toInt(), py.toInt()) }) {
+                        px = cx
+                        break
+                    }
+                }
+            }
+        }
+        val path = Path().apply { moveTo(px, py) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 90))
+            .build()
+        if (overlayRect().contains(px.toInt(), py.toInt())) {
+            // titik ketuk tertutup bubble: tembuskan sentuhan sebentar supaya tidak malah menekan bubble
+            setOverlayTouchable(false)
+            uiHandler.postDelayed({
+                sendGesture(gesture)
+                uiHandler.postDelayed({ setOverlayTouchable(true) }, 400)
+            }, 150)
+            return true
+        }
+        return sendGesture(gesture)
+    }
+
+    companion object {
+        @Volatile var instance: AutomationService? = null
+        private const val IG_PACKAGE = "com.instagram.android"
+        private val TIKTOK_PACKAGES = setOf(
+            "com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go"
+        )
+        // Ubah ke true kalau suatu saat mau mengerjakan tugas TikTok lagi
+        private const val WALLET_EVERY = 100          // cek dompet setelah tiap 100 misi (per layar)
+        private const val POCKET_UNLOCK_MS = 1500L       // tahan tombol SAKU segini lama untuk buka kunci
+        private const val WITHDRAW_MIN = 0.20         // tarik saldo kalau sudah minimal $0,20
+        private const val LOGIN_WAIT_MS = 90_000L               // halaman login: tunggu login otomatis sampai 90 detik sebelum refresh
+        private const val STUCK_RESET_MS = 1_200_000L            // layar 20 menit tanpa misi selesai (layar lain jalan) -> direset
+        private const val WALLET_PENDING_WAIT_MS = 3_600_000L   // ada penarikan belum cair -> cek dompet lagi 1 jam kemudian
+        private const val WITHDRAW_COOLDOWN_MS = 7_200_000L     // setelah menarik, minimal 2 jam sebelum boleh menarik lagi
+        private const val MAX_TARGET_FAILS = 2           // misi dibatalkan karena gagal sebanyak ini -> akun target diblokir
+        private const val TARGET_BLOCK_MS = 86_400_000L  // lama blokir akun target: 24 jam
+        private const val TIKTOK_ENABLED = false
+        private val PRIORITY =
+            if (TIKTOK_ENABLED) listOf(Platform.TIKTOK, Platform.INSTAGRAM) else listOf(Platform.INSTAGRAM)
+        private const val TASKS_PER_BREAK = 10               // tiap 10 misi selesai -> istirahat (jalur aman, jangan diubah)
+        private const val BREAK_MIN_MS = 120_000L            // 2 menit
+        private const val BREAK_MAX_MS = 210_000L            // 3 menit 30 detik
+        private const val LONG_BREAK_EVERY = 30              // tiap 30 misi Instagram -> istirahat panjang
+        private const val LONG_BREAK_MIN_MS = 300_000L       // 5 menit
+        private const val LONG_BREAK_MAX_MS = 600_000L       // 10 menit
+        private const val EXTRA_PAUSE_MIN_MS = 60_000L       // tambahan setelah jeda situs selesai: 1 menit (dulu 5)
+        private const val EXTRA_PAUSE_MAX_MS = 180_000L      // ... sampai 3 menit (dulu 15)
+        private const val MAX_SITE_PAUSE_MS = 7_200_000L     // batas atas jeda situs yang dibaca dari layar: 2 jam
+        private const val WAIT_REFRESH_MS = 60_000L         // saat semua platform jeda/habis: cek ulang tiap 1 menit
+        private const val EMPTY_RETRY_IG_MS = 120_000L       // misi Instagram habis -> cek lagi 2 menit kemudian
+        private const val EMPTY_RETRY_TIKTOK_MS = 300_000L   // misi TikTok habis -> cek lagi 5 menit kemudian
+        private const val RESTRICT_BLOCK_MS = 1_800_000L     // TikTok membatasi aksi -> istirahat 30 menit
+        private val TIKTOK_FRIEND_WORDS = setOf("teman", "friends")
+        private const val MAX_PROFILE_TRIES = 3   // coba buka profil & cari tombol Ikuti maksimal 3x, lalu misi dibatalkan
+        private const val MISMATCH_ACCEPT_MS = 2_500L   // profil baru dari link: terima kalau stabil 2,5 detik
+        private const val PROFILE_TIMEOUT = 25_000L
+        private const val LINK_REFRESH_TIMEOUT = 28_000L   // link profil IG tidak jalan -> refresh web
+        private const val STALL_REFRESH_TIMEOUT = 25_000L  // bot macet -> refresh web
+        private const val PAGE_LOAD_WAIT = 4_500L
+        private const val MAX_TASK_REFRESH = 3
+        private const val TASKS_URL = "https://pr.social/tasks"
+        // Alamat halaman tugas TurboAbonnes. Kosong = dibaca otomatis dari kolom alamat Chrome.
+        private const val TURBO_URL = ""
+        private val FOLLOW_WORDS = setOf("ikuti", "follow")
+        private val FOLLOWING_WORDS = setOf("mengikuti", "following", "diminta", "requested")
+        private val ANCHOR_WORDS = setOf(
+            "kirim", "pesan", "message", "berlangganan", "subscribe", "kontak", "hubungi",
+            "contact", "email", "telepon", "call", "petunjuk", "directions"
+        )
+        private val BUTTON_WORDS = setOf(
+            "ikuti", "follow", "balik", "back", "kirim", "pesan", "message",
+            "berlangganan", "subscribe", "mengikuti", "following", "diminta", "requested",
+            "kontak", "hubungi", "contact", "email", "telepon", "call", "petunjuk", "directions"
+        )
+    }
+}
