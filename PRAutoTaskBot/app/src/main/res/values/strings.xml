@@ -31,4 +31,8 @@
 
     <string name="notification_channel_bubble">Floating Bubble</string>
     <string name="notification_channel_monitoring">Task Monitoring</string>
+
+    <string name="tab_utama">Utama</string>
+    <string name="tab_dompet">Dompet</string>
+    <string name="tab_setelan">Setelan</string>
 </resources>
